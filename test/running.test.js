@@ -229,3 +229,14 @@ test('activity pagination has no gaps or duplicates when start times tie', async
   }
   assert.deepEqual(seen.sort(), [1, 2, 3, 4, 5]);
 });
+
+test('default run title uses the runner\'s local hour when tz is sent', async () => {
+  const u = await makeUser();
+  // 23:58 UTC = 01:58 in Jerusalem (winter) → Night; 05:30 UTC = 07:30 → Morning
+  const a = await request(app).post('/api/running/activities').set(auth(u))
+    .send({ started_at: '2026-12-01T05:30:00Z', distance_m: 5000, duration_s: 1500, tz: 'Asia/Jerusalem' });
+  assert.equal(a.body.activity.title, 'Morning Run');
+  const b = await request(app).post('/api/running/activities').set(auth(u))
+    .send({ started_at: '2026-12-01T16:30:00Z', distance_m: 5000, duration_s: 1500, tz: 'Asia/Jerusalem' });
+  assert.equal(b.body.activity.title, 'Evening Run');
+});

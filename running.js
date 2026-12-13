@@ -344,7 +344,7 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
 
     if (has('title')) {
       out.title = cleanText(body.title, 120);
-      if (!out.title && !partial) out.title = defaultTitle(out.started_at);
+      if (!out.title && !partial) out.title = defaultTitle(out.started_at, body.tz);
       if (!out.title) return { error: 'A title is required' };
     }
     if (body.notes !== undefined) out.notes = cleanText(body.notes, 2000) || null;
@@ -357,8 +357,12 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
     return { value: out };
   }
 
-  function defaultTitle(iso) {
-    const h = new Date(iso).getUTCHours();
+  // "Morning Run" etc., by the runner's local hour (body.tz), falling back to UTC.
+  function defaultTitle(iso, tz) {
+    let h = new Date(iso).getUTCHours();
+    if (validTz(tz)) {
+      h = Number(new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', hourCycle: 'h23' }).format(new Date(iso)));
+    }
     const part = h < 5 ? 'Night' : h < 12 ? 'Morning' : h < 17 ? 'Afternoon' : h < 21 ? 'Evening' : 'Night';
     return `${part} Run`;
   }
