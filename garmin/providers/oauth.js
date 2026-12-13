@@ -1,63 +1,40 @@
-// garmin/providers/oauth.js — OAuth2 authorization-code + PKCE helpers for the business provider.
+// garmin/providers/oauth.js — OAuth2 authorization code + PKCE (S256) for the business provider.
 //
-// The `state` and PKCE verifier are sealed (AES-256-GCM, store.js cipher) into a short-lived,
-// httpOnly cookie that is also bound to the logged-in user id. The callback is accepted only when
-// the cookie decrypts, belongs to the same user, has not expired, and its state matches the
-// `state` query parameter (constant-time compare). The cookie is single-use.
+// No cookies: the frontend and backend are cross-site and auth is a Bearer token. Flow:
+//   1. POST /api/garmin/business/authorize (Bearer) → begin(): a random `state` + PKCE verifier are
+//      stored server-side (store.saveOAuthState: state hashed, verifier encrypted, bound to the
+//      user, 10-minute expiry) and the Garmin authorize URL is returned.
+//   2. Garmin redirects the browser to the frontend route /running/devices/callback?code&state.
+//   3. That page POSTs { code, state } to /api/garmin/business/callback (Bearer) → verify():
+//      the state row is consumed atomically (single use) only if it belongs to the same user and
+//      hasn't expired, which yields the verifier for the token exchange.
 
 const crypto = require('crypto');
 
-const COOKIE = 'garmin_oauth';
-const COOKIE_PATH = '/api/garmin/business';
-const TTL_MS = 10 * 60 * 1000;
-const AAD = 'garmin:oauth-state';
-
 const b64url = (buf) => Buffer.from(buf).toString('base64url');
+const CODE_RE = /^[\x21-\x7e]{1,2048}$/;
+const STATE_RE = /^[A-Za-z0-9_-]{16,128}$/;
 
-function cookieOptions(env) {
-  return {
-    httpOnly: true,
-    secure: env.NODE_ENV === 'production',
-    sameSite: 'lax', // the callback is a top-level GET redirect from Garmin
-    path: COOKIE_PATH,
-    maxAge: TTL_MS,
-  };
-}
-
-function createOAuth({ cipher, env = process.env, now = () => Date.now() }) {
-  // → { state, codeVerifier, codeChallenge, cookie: { name, value, options } }
-  function begin(userId) {
+function createOAuth({ store, provider = 'business' }) {
+  // → { state, codeVerifier, codeChallenge }
+  async function begin(userId) {
     const state = b64url(crypto.randomBytes(32));
     const codeVerifier = b64url(crypto.randomBytes(48));
     const codeChallenge = b64url(crypto.createHash('sha256').update(codeVerifier).digest());
-    const sealed = cipher.encrypt(JSON.stringify({ uid: userId, state, v: codeVerifier, exp: now() + TTL_MS }), AAD);
-    return { state, codeVerifier, codeChallenge, cookie: { name: COOKIE, value: b64url(sealed), options: cookieOptions(env) } };
+    await store.saveOAuthState(userId, provider, state, codeVerifier);
+    return { state, codeVerifier, codeChallenge };
   }
 
-  // → { ok: true, codeVerifier, code } | { ok: false }
-  function verifyCallback(req) {
-    const raw = req.cookies?.[COOKIE];
-    const qState = req.query?.state;
-    const code = req.query?.code;
-    if (typeof raw !== 'string' || !raw || typeof qState !== 'string' || !qState) return { ok: false };
-    let st;
-    try {
-      st = JSON.parse(cipher.decrypt(Buffer.from(raw, 'base64url'), AAD));
-    } catch {
-      return { ok: false };
-    }
-    if (!st || st.uid !== req.user?.id || typeof st.state !== 'string' || !(st.exp > now())) return { ok: false };
-    const a = Buffer.from(st.state), b = Buffer.from(qState);
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return { ok: false };
-    if (typeof code !== 'string' || !code || code.length > 2048) return { ok: false };
-    return { ok: true, codeVerifier: st.v, code };
+  // body = { code, state } → { ok: true, code, codeVerifier } | { ok: false }
+  async function verify(userId, body) {
+    const code = body?.code, state = body?.state;
+    if (typeof state !== 'string' || !STATE_RE.test(state)) return { ok: false };
+    if (typeof code !== 'string' || !CODE_RE.test(code)) return { ok: false };
+    const codeVerifier = await store.takeOAuthState(userId, provider, state);
+    return codeVerifier ? { ok: true, code, codeVerifier } : { ok: false };
   }
 
-  function clearCookie(res) {
-    res.clearCookie(COOKIE, { ...cookieOptions(env), maxAge: undefined });
-  }
-
-  return { begin, verifyCallback, clearCookie };
+  return { begin, verify };
 }
 
-module.exports = { createOAuth, COOKIE, COOKIE_PATH };
+module.exports = { createOAuth };

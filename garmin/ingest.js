@@ -4,6 +4,8 @@
 //                       elevation_gain_m, geometry, raw_ref, title? }
 //   external_id: 'garmin:<activityId>' (the same for both providers, so they dedupe), or null for files
 //   provider:    'personal' | 'business' | 'file'
+//   title:       Garmin's activity name (providers map it here) or a file's track name; when absent the
+//                title is "Morning Run" etc. by the runner's local hour (options.tz), else UTC
 //
 // Dedupe, in order:
 //   1. same (user_id, external_id) → skip (a unique index backs this up)
@@ -12,7 +14,7 @@
 //      next provider sync matches on step 1.
 // Existing rows are never overwritten: the user may have edited the title or notes.
 
-const { parseLatLngs } = require('../running')._test;
+const { parseLatLngs, validTz } = require('../running')._test;
 const { RUNNING_SPORTS } = require('./fit');
 
 const DAY_MS = 864e5;
@@ -23,15 +25,18 @@ function clampInt(v, min, max) {
   return Number.isFinite(n) && n >= min && n <= max ? n : null;
 }
 
-function partOfDay(iso) {
-  const h = new Date(iso).getUTCHours();
+function partOfDay(iso, tz) {
+  let h = new Date(iso).getUTCHours();
+  if (tz && validTz(tz)) {
+    h = Number(new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', hourCycle: 'h23' }).format(new Date(iso)));
+  }
   return h < 5 ? 'Night' : h < 12 ? 'Morning' : h < 17 ? 'Afternoon' : h < 21 ? 'Evening' : 'Night';
 }
 
 const SPORT_TITLES = { trail: 'Trail Run', treadmill: 'Treadmill Run', track: 'Track Run', virtual_run: 'Virtual Run' };
 
 // Returns a clean row, or { skip: reason }. Never trusts a number from outside.
-function validate(a) {
+function validate(a, { tz } = {}) {
   if (!a || typeof a !== 'object') return { skip: 'invalid' };
   if (!RUNNING_SPORTS.includes(a.sport)) return { skip: 'not_running' };
   const started = new Date(a.started_at);
@@ -49,7 +54,7 @@ function validate(a) {
   const iso = started.toISOString();
   const title = typeof a.title === 'string' && a.title.trim()
     ? a.title.trim().slice(0, 120)
-    : SPORT_TITLES[a.sport] || `${partOfDay(iso)} Run`;
+    : SPORT_TITLES[a.sport] || `${partOfDay(iso, tz)} Run`;
   return {
     row: {
       external_id: externalId,
@@ -64,10 +69,10 @@ function validate(a) {
   };
 }
 
-async function ingestActivities(query, userId, activities) {
-  const result = { inserted: 0, duplicates: 0, skipped: 0, ids: [] };
+async function ingestActivities(query, userId, activities, { tz } = {}) {
+  const result = { inserted: 0, duplicates: 0, skipped: 0, distance_m: 0, ids: [] };
   for (const a of activities) {
-    const { row, skip } = validate(a);
+    const { row, skip } = validate(a, { tz });
     if (skip) { result.skipped++; continue; }
 
     if (row.external_id) {
@@ -100,7 +105,7 @@ async function ingestActivities(query, userId, activities) {
       [userId, row.title, row.started_at, row.distance_m, row.duration_s, row.elevation_gain_m, row.source,
         row.geometry ? JSON.stringify(row.geometry) : null, row.external_id]
     );
-    if (ins.rows[0]) { result.inserted++; result.ids.push(ins.rows[0].id); } else result.duplicates++;
+    if (ins.rows[0]) { result.inserted++; result.distance_m += row.distance_m; result.ids.push(ins.rows[0].id); } else result.duplicates++;
   }
   return result;
 }

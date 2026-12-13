@@ -23,7 +23,6 @@ const { Client } = require('pg');
 const jwt = require('jsonwebtoken');
 const request = require('supertest');
 const express = require('express');
-const cookieParser = require('cookie-parser');
 
 const { registerGarmin } = require('../garmin');
 const store = require('../garmin/store');
@@ -125,7 +124,6 @@ function makeApp({ env = {}, fetch = mockFetch({}), providers, logger } = {}) {
   const big = express.json({ limit: '1mb' }), small = express.json();
   app.use((req, res, next) => (req.path === '/api/garmin/business/webhook' ? next()
     : (req.path.startsWith('/api/running/') ? big : small)(req, res, next)));
-  app.use(cookieParser());
   const ready = registerGarmin(app, {
     query, requireAuth, FORBIDDEN: { error: 'Forbidden' },
     env: { NODE_ENV: 'test', ...env }, fetch, sleep: async () => {}, providers, logger,
@@ -538,6 +536,59 @@ describe('sync', () => {
     assert.equal(row.geometry, null);
   });
 
+  test('the sync claim is atomic: a second concurrent sync is refused, then released', async () => {
+    const { u, app, prov } = await setup([garminRun(1)]);
+    let open;
+    const gate = new Promise(r => { open = r; });
+    const orig = prov.fetchActivities;
+    prov.fetchActivities = async (...a) => { await gate; return orig(...a); };
+    const first = request(app).post('/api/garmin/sync').set(auth(u)).then(r => r);
+    // Wait until the first sync holds the claim.
+    for (let i = 0; i < 50; i++) {
+      const r = await pool.query(`SELECT sync_started_at FROM garmin_connections WHERE user_id=$1`, [u]);
+      if (r.rows[0].sync_started_at) break;
+      await new Promise(r2 => setTimeout(r2, 10));
+    }
+    const st = (await request(app).get('/api/garmin/status').set(auth(u))).body.providers[0];
+    assert.equal(st.syncing, true);
+    // If the claim were broken the second sync would also block on the gate: time it out instead.
+    let second;
+    try {
+      second = await Promise.race([
+        request(app).post('/api/garmin/sync').set(auth(u)),
+        new Promise(r => setTimeout(() => r({ status: 'blocked: claim not exclusive' }), 2000)),
+      ]);
+    } finally {
+      open();
+    }
+    assert.equal(second.status, 409);
+    assert.equal((await first).status, 200);
+    const after = await pool.query(`SELECT sync_started_at FROM garmin_connections WHERE user_id=$1`, [u]);
+    assert.equal(after.rows[0].sync_started_at, null, 'claim released');
+  });
+
+  test('a claim older than 10 minutes is taken over; releasing never clears a newer claim', async () => {
+    const { u } = await setup([]);
+    const s = store.createStore({ query, cipher: store.createCipher(store.loadKeyring({ GARMIN_ENC_KEY: ENC_KEY })) });
+    const a = await s.claimSync(u, 'personal');
+    assert.ok(a);
+    assert.equal(await s.claimSync(u, 'personal'), null);
+    await pool.query(`UPDATE garmin_connections SET sync_started_at = NOW() - interval '11 minutes' WHERE user_id=$1`, [u]);
+    const stale = (await pool.query(`SELECT sync_started_at FROM garmin_connections WHERE user_id=$1`, [u])).rows[0].sync_started_at;
+    const b = await s.claimSync(u, 'personal');
+    assert.ok(b, 'stale claim taken over');
+    await s.releaseSync(u, 'personal', stale);               // the crashed sync finally lets go…
+    assert.equal(await s.claimSync(u, 'personal'), null);   // …but the new claim still holds
+    await s.releaseSync(u, 'personal', b.sync_started_at);
+    assert.ok(await s.claimSync(u, 'personal'));
+  });
+
+  test('Garmin runs take their title from the activity name', async () => {
+    const { u, app } = await setup([garminRun(9, { title: 'Sunday long run with Dana' })]);
+    await request(app).post('/api/garmin/sync').set(auth(u)).expect(200);
+    assert.equal((await runs(u))[0].title, 'Sunday long run with Dana');
+  });
+
   test('sync is rate-limited to 6 per hour per user', async () => {
     const { u, app } = await setup([]);
     for (let i = 0; i < 6; i++) await request(app).post('/api/garmin/sync').set(auth(u)).expect(200);
@@ -644,6 +695,56 @@ describe('file import', () => {
     assert.equal((await request(app).post('/api/running/import').set(auth(u)).attach('file', Buffer.from('not a fit file'), 'x.fit')).status, 400);
   });
 
+  test('default titles use the tz sent with the upload', async () => {
+    // run.tcx starts 07:00Z: Morning in UTC, Evening in Auckland (UTC+13 in November).
+    const u = await makeUser();
+    const { app } = makeApp();
+    await request(app).post('/api/running/import').set(auth(u)).field('tz', 'Pacific/Auckland')
+      .attach('file', fixture('run.tcx'), 'run.tcx').expect(200);
+    const v = await makeUser();
+    await request(app).post('/api/running/import').set(auth(v)).field('tz', 'Not/AZone')
+      .attach('file', fixture('run.tcx'), 'run.tcx').expect(200);
+    assert.equal((await runs(u))[0].title, 'Evening Run');
+    assert.equal((await runs(v))[0].title, 'Morning Run', 'invalid tz falls back to UTC');
+  });
+
+  test('batch import: several track files at once, with per-file results', async () => {
+    const u = await makeUser();
+    const { app } = makeApp();
+    const res = await request(app).post('/api/running/import/batch').set(auth(u)).field('tz', 'Asia/Jerusalem')
+      .attach('files', fixture('run.fit'), 'a/run.fit').attach('files', fixture('run.gpx'), 'run.gpx')
+      .attach('files', fixture('ride.fit'), 'ride.fit').attach('files', Buffer.from('junk'), 'bad.fit')
+      .attach('files', fixture('xxe.gpx'), 'xxe.gpx');
+    assert.equal(res.status, 200);
+    assert.equal(res.body.files, 5);
+    assert.equal(res.body.inserted, 2);
+    assert.equal(res.body.skipped, 1);
+    assert.equal(res.body.failed_files, 2);
+    assert.equal(res.body.distance_m, 6004);
+    assert.deepEqual(res.body.results.map(r => [r.name, !!r.error]),
+      [['run.fit', false], ['run.gpx', false], ['ride.fit', false], ['bad.fit', true], ['xxe.gpx', true]]);
+    // Same batch again: all duplicates.
+    const again = await request(app).post('/api/running/import/batch').set(auth(u))
+      .attach('files', fixture('run.fit'), 'run.fit').attach('files', fixture('run.gpx'), 'run.gpx');
+    assert.equal(again.body.inserted, 0);
+    assert.equal(again.body.duplicates, 2);
+  });
+
+  test('batch import limits: ≤ 50 files, ≤ 10 MB in total, no zips', async () => {
+    const u = await makeUser();
+    const { app } = makeApp();
+    let r = request(app).post('/api/running/import/batch').set(auth(u));
+    for (let i = 0; i < 51; i++) r = r.attach('files', fixture('run.gpx'), `r${i}.gpx`);
+    assert.equal((await r).status, 400);
+    const six = Buffer.alloc(6 * 1024 * 1024, 0x20);
+    assert.equal((await request(app).post('/api/running/import/batch').set(auth(u))
+      .attach('files', six, 'a.gpx').attach('files', six, 'b.gpx')).status, 413);
+    assert.equal((await request(app).post('/api/running/import/batch').set(auth(u))
+      .attach('files', fixture('export.zip'), 'export.zip')).status, 400);
+    assert.equal((await request(app).post('/api/running/import/batch').set(auth(u))).status, 400);
+    assert.equal((await runs(u)).length, 0);
+  });
+
   test('a parse that runs too long is killed by the worker timeout', async () => {
     const parser = fit.createParser({ timeoutMs: 1 });
     const huge = Buffer.from(`<gpx><trk><trkseg>${'<trkpt lat="1" lon="1"/>'.repeat(150000)}</trkseg></trk></gpx>`);
@@ -711,8 +812,8 @@ describe('business provider (stub)', () => {
     const raw = '{"activities":[]}';
     assert.equal((await request(app).post('/api/garmin/business/webhook').set('x-garmin-signature', sign(raw))
       .set('content-type', 'application/json').send(raw)).status, 404);
-    assert.equal((await request(app).get('/api/garmin/business/authorize').set(auth(u))).status, 404);
-    assert.equal((await request(app).get('/api/garmin/business/callback?state=x&code=y').set(auth(u))).status, 404);
+    assert.equal((await request(app).post('/api/garmin/business/authorize').set(auth(u))).status, 404);
+    assert.equal((await request(app).post('/api/garmin/business/callback').set(auth(u)).send({ state: 'x', code: 'y' })).status, 404);
   });
 
   test('webhook: bad or missing signature → 401; valid → 200 fast and queued', async () => {
@@ -742,29 +843,40 @@ describe('business provider (stub)', () => {
     assert.equal(verifyWebhook(raw, crypto.createHmac('sha256', 'x').update(raw).digest('hex'), 'x'), true);
   });
 
-  test('OAuth callback rejects a missing or mismatched state, or one minted for another user', async () => {
+  test('OAuth callback (POST {code, state}) rejects a missing, mismatched, foreign, expired or reused state', async () => {
     const u = await makeUser(), other = await makeUser();
     const { app, internals } = makeApp({ env: bizEnv });
-    const minted = internals.oauth.begin(u);
-    const cookie = `${minted.cookie.name}=${minted.cookie.value}`;
-    const cb = (who, qs, c = cookie) => request(app).get(`/api/garmin/business/callback?${qs}`).set(auth(who)).set('Cookie', c);
+    const cb = (who, body) => request(app).post('/api/garmin/business/callback').set(auth(who)).send(body);
 
-    assert.equal((await request(app).get('/api/garmin/business/callback?code=c').set(auth(u))).status, 400); // no cookie, no state
-    assert.equal((await cb(u, 'code=c')).status, 400);                                     // missing state
-    assert.equal((await cb(u, 'code=c&state=wrong')).status, 400);                         // mismatched
-    assert.equal((await cb(u, `code=c&state=${minted.state}x`)).status, 400);
-    assert.equal((await cb(other, `code=c&state=${minted.state}`)).status, 400);           // bound to u's session
-    assert.equal((await cb(u, `code=c&state=${minted.state}`, `${minted.cookie.name}=AAAA${minted.cookie.value.slice(4)}`)).status, 400); // tampered
-    const okRes = await cb(u, `code=c&state=${minted.state}`);
-    assert.equal(okRes.status, 501, 'state verified; token exchange is still a stub');
-    assert.match(String(okRes.headers['set-cookie']), /garmin_oauth=;/, 'state cookie is cleared (single use)');
+    const minted = await internals.oauth.begin(u);
     assert.equal(minted.codeChallenge, crypto.createHash('sha256').update(minted.codeVerifier).digest('base64url'));
+    // Stored server-side: only a hash of the state, and the verifier encrypted.
+    const row = (await pool.query(`SELECT * FROM garmin_oauth_states WHERE user_id=$1`, [u])).rows[0];
+    assert.notEqual(row.state_hash, minted.state);
+    assert.ok(!row.verifier_enc.includes(Buffer.from(minted.codeVerifier)));
+
+    assert.equal((await cb(u, { code: 'c' })).status, 400);                                  // missing state
+    assert.equal((await cb(u, { code: 'c', state: 'x'.repeat(43) })).status, 400);         // mismatched
+    assert.equal((await cb(u, { code: 'c', state: ['a'] })).status, 400);                   // wrong type
+    assert.equal((await cb(u, { state: minted.state })).status, 400);                       // missing code
+    assert.equal((await cb(other, { code: 'c', state: minted.state })).status, 400);        // bound to u
+    const ok = await cb(u, { code: 'c', state: minted.state });
+    assert.equal(ok.status, 501, 'state verified; the token exchange is still a stub');
+    assert.equal((await cb(u, { code: 'c', state: minted.state })).status, 400, 'single use');
+
+    const late = await internals.oauth.begin(u);
+    await pool.query(`UPDATE garmin_oauth_states SET expires_at = NOW() - interval '1 second'`);
+    assert.equal((await cb(u, { code: 'c', state: late.state })).status, 400, 'expired');
+
+    // Pending sign-ins per user are capped.
+    for (let i = 0; i < 8; i++) await internals.oauth.begin(u);
+    assert.ok((await pool.query(`SELECT count(*)::int n FROM garmin_oauth_states WHERE user_id=$1`, [u])).rows[0].n <= 5);
   });
 
   test('authorize and status advertise the redirect flow and business capabilities', async () => {
     const u = await makeUser();
     const { app } = makeApp({ env: bizEnv });
-    assert.equal((await request(app).get('/api/garmin/business/authorize').set(auth(u))).status, 501);
+    assert.equal((await request(app).post('/api/garmin/business/authorize').set(auth(u))).status, 501);
     const st = await request(app).get('/api/garmin/status').set(auth(u)).expect(200);
     assert.deepEqual(st.body.providers.map(p => [p.kind, p.connectMethod, p.capabilities.courses]), [['business', 'redirect', true]]);
   });

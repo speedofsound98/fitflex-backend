@@ -15,6 +15,8 @@ const TOKEN_REUSE_MARGIN_MS = 5 * 60 * 1000;
 const DEFAULT_TOKEN_TTL_S = 24 * 3600;
 
 // TODO(A2): fill from developer.garmin.com/gc-developer-program/personal/swagger-docs/ (pasted by the owner).
+// When mapping an activity to a NormalizedActivity: external_id = `garmin:${activityId}`, and
+// title = Garmin's activity name (ingest.js keeps it; it only invents "Morning Run" when absent).
 const ENDPOINTS = null;
 
 const API_KEY_RE = /^[\x21-\x7e]{16,2048}$/; // printable ASCII, no whitespace

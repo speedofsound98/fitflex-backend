@@ -19,13 +19,13 @@ function chunkRange(from, to, days) {
 }
 
 function createSync({ query, store, now = () => Date.now(), logger = console }) {
-  const running = new Set();
-
   // → { kind, inserted, duplicates, skipped, dailies } or { kind, error, message, busy? }
   async function syncConnection(conn, provider, { from, to } = {}) {
-    const key = `${conn.user_id}:${provider.kind}`;
-    if (running.has(key)) return { kind: provider.kind, busy: true, error: 'BUSY', message: 'A sync is already running' };
-    running.add(key);
+    // Atomic claim on the connection row: works across server instances (see store.claimSync).
+    const claimed = await store.claimSync(conn.user_id, provider.kind);
+    if (!claimed) return { kind: provider.kind, busy: true, error: 'BUSY', message: 'A sync is already running' };
+    const claimedAt = claimed.sync_started_at;
+    conn = claimed;
     const total = { kind: provider.kind, inserted: 0, duplicates: 0, skipped: 0, dailies: 0 };
     try {
       const end = to || new Date(now());
@@ -51,11 +51,13 @@ function createSync({ query, store, now = () => Date.now(), logger = console }) 
       await store.markError(conn.user_id, provider.kind, message).catch(() => {});
       return { ...total, error: code, message };
     } finally {
-      running.delete(key);
+      await store.releaseSync(conn.user_id, provider.kind, claimedAt).catch(() => {
+        logger.error('[garmin] could not release a sync claim (it expires after 10 minutes)');
+      });
     }
   }
 
-  return { syncConnection, isRunning: (uid, kind) => running.has(`${uid}:${kind}`) };
+  return { syncConnection };
 }
 
 module.exports = { createSync, chunkRange, INITIAL_DAYS };

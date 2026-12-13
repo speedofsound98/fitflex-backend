@@ -5,13 +5,14 @@
 //
 // Routes
 //   POST   /api/running/import                     FIT/GPX/TCX/zip upload — every member, no Garmin account needed
+//   POST   /api/running/import/batch               ≤ 50 FIT/GPX/TCX files (browser-unzipped exports)
 //   GET    /api/running/routes/:id/export.gpx      route → GPX (import into Garmin Connect → Courses)
 //   GET    /api/garmin/status                      { providers: [{ kind, connected, capabilities, ... }] }
 //   POST   /api/garmin/personal/connect            { apiKey, expiresAt } — allow-listed users only
 //   DELETE /api/garmin/personal/connect
 //   POST   /api/garmin/sync                        { provider? } — any connected pull provider, 6/hour/user
-//   GET    /api/garmin/business/authorize          only when GARMIN_BUSINESS_ENABLED=true
-//   GET    /api/garmin/business/callback           〃
+//   POST   /api/garmin/business/authorize          only when GARMIN_BUSINESS_ENABLED=true
+//   POST   /api/garmin/business/callback           〃 { code, state } from the frontend callback page
 //   DELETE /api/garmin/business/connect            〃
 //   POST   /api/garmin/business/webhook            〃 (no user auth; Garmin-signed)
 //
@@ -25,6 +26,7 @@ const { rateLimit } = require('express-rate-limit');
 
 const { loadKeyring, createCipher, createStore, CryptoUnavailable, DecryptError } = require('./store');
 const { createParser, walkZip, FileError } = require('./fit');
+const { validTz } = require('../running')._test;
 const { ingestActivities } = require('./ingest');
 const { createSync } = require('./sync');
 const { createPersonalProvider } = require('./providers/personal');
@@ -34,7 +36,11 @@ const { NotImplemented, ProviderError, assertProvider } = require('./providers/c
 
 const UPLOAD_MAX = 10 * 1024 * 1024;
 const IMPORT_MAX_ACTIVITIES = 5000;
-const UPLOAD_EXTS = ['.fit', '.gpx', '.tcx', '.zip'];
+const TRACK_EXTS = ['.fit', '.gpx', '.tcx'];
+const UPLOAD_EXTS = [...TRACK_EXTS, '.zip'];
+const BATCH_MAX_FILES = 50;
+const MULTIPART_OVERHEAD = 64 * 1024; // headers/boundaries for up to 50 parts + the tz field
+const DRAIN_MAX = 32 * 1024 * 1024;
 
 const flag = (v) => String(v || '').trim().toLowerCase() === 'true';
 function idList(v) {
@@ -84,7 +90,7 @@ function registerGarmin(app, deps) {
 
   const store = createStore({ query, cipher });
   const sync = createSync({ query, store, now, logger });
-  const oauth = createOAuth({ cipher, env, now });
+  const oauth = createOAuth({ store });
 
   const providers = {};
   if (personalOn) providers.personal = assertProvider(providerOverrides.personal || createPersonalProvider({ store, fetch, sleep, now }));
@@ -129,65 +135,133 @@ function registerGarmin(app, deps) {
     standardHeaders: true, legacyHeaders: false, validate: { keyGeneratorIpFallback: false },
     message: { error: 'Too many imports. Try again in a few minutes.' },
   });
+  // A whole-history export arrives as many ≤ 10 MB batches, so this one is roomier.
+  const batchLimiter = rateLimit({
+    windowMs: 60 * 60 * 1000, limit: 300, keyGenerator: byUser,
+    standardHeaders: true, legacyHeaders: false, validate: { keyGeneratorIpFallback: false },
+    message: { error: 'Too many imports. Try again later.' },
+  });
 
   // ---------- schema ----------
   const ready = store.ready.catch((e) => logger.error('[garmin] table init error:', e.code || 'unknown'));
 
   // ======================= FILE IMPORT (all members) =======================
+  // Two endpoints, the same limits per request (≤ 10 MB in total, memory only, never on disk):
+  //   POST /api/running/import        one file in "file": .fit/.gpx/.tcx or a .zip (walked server-side)
+  //   POST /api/running/import/batch  ≤ 50 track files in "files" (.fit/.gpx/.tcx) — the browser
+  //                                   unzips big Garmin exports itself and sends them in batches
+  // Both take an optional "tz" field so default titles ("Morning Run") use the runner's local time.
 
-  const upload = multer({
-    storage: multer.memoryStorage(), // never written to disk
-    limits: { fileSize: UPLOAD_MAX, files: 1, fields: 0, parts: 1 },
-    fileFilter(_req, file, cb) {
-      const ext = path.extname(String(file.originalname || '')).toLowerCase();
-      if (UPLOAD_EXTS.includes(ext)) cb(null, true);
-      else cb(new FileError('UNSUPPORTED', 'Upload a .fit, .gpx, .tcx or .zip file'));
-    },
-  });
-
-  function uploadOne(req, res, next) {
-    upload.single('file')(req, res, (err) => {
-      if (!err) return next();
-      if (err instanceof FileError) return res.status(400).json({ error: err.message });
-      if (err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'Files must be 10 MB or smaller' });
-      return res.status(400).json({ error: 'Upload exactly one file in the "file" field' });
-    });
+  // multer has no total-size limit, so cap the whole body up front. Node stops reading at
+  // Content-Length, so a lying header can't push more bytes through.
+  function capBody(req, res, next) {
+    const len = Number(req.headers['content-length']);
+    // Node drops the connection if we answer before the body is read, and the browser then
+    // reports a network error instead of our 413. So discard the body first (bounded), then answer.
+    const refuse = (status, error) => {
+      const send = () => { if (!res.headersSent) res.status(status).json({ error }); };
+      if (!(len <= DRAIN_MAX)) { send(); return; }
+      req.on('data', () => {});
+      req.on('end', send);
+      req.on('error', () => {});
+      req.resume();
+    };
+    if (!Number.isFinite(len)) return refuse(411, 'Content-Length is required');
+    if (len > UPLOAD_MAX + MULTIPART_OVERHEAD) return refuse(413, 'Uploads must be 10 MB or smaller in total');
+    next();
   }
 
-  app.post('/api/running/import', guard, importLimiter, uploadOne, async (req, res) => {
-    if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
-    const name = String(req.file.originalname || '');
-    const ext = path.extname(name).toLowerCase();
+  const makeUpload = (exts, files) => multer({
+    storage: multer.memoryStorage(), // never written to disk
+    limits: { fileSize: UPLOAD_MAX, files, fields: 1, fieldSize: 100, parts: files + 1 },
+    fileFilter(_req, file, cb) {
+      const ext = path.extname(String(file.originalname || '')).toLowerCase();
+      if (exts.includes(ext)) cb(null, true);
+      else cb(new FileError('UNSUPPORTED', `Upload ${exts.join(', ')} files`));
+    },
+  });
+  const uploadSingle = makeUpload(UPLOAD_EXTS, 1).single('file');
+  const uploadBatch = makeUpload(TRACK_EXTS, BATCH_MAX_FILES).array('files', BATCH_MAX_FILES);
+
+  const runUpload = (mw, tooMany) => (req, res, next) => mw(req, res, (err) => {
+    if (!err) return next();
+    if (err instanceof FileError) return res.status(400).json({ error: err.message });
+    if (err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'Files must be 10 MB or smaller' });
+    return res.status(400).json({ error: tooMany });
+  });
+
+  // Parses files (one worker per request) and ingests what they contain.
+  async function importFiles(userId, files, tz) {
     const parser = createParser();
     const found = [];
-    let failed = 0, files = 0;
+    const perFile = [];
     try {
-      const take = async (fileName, buf) => {
-        files++;
+      const take = async (name, buf) => {
+        const entry = { name: String(name).split('/').pop().slice(0, 120), found: 0 };
+        perFile.push(entry);
         try {
-          for (const a of await parser.parse(fileName, buf)) {
+          for (const a of await parser.parse(name, buf)) {
             if (found.length >= IMPORT_MAX_ACTIVITIES) break;
             found.push({ ...a, external_id: null, provider: 'file', raw_ref: null });
+            entry.found++;
           }
         } catch (e) {
-          if (ext !== '.zip') throw e; // a single bad file is the whole request's error
-          failed++;                    // inside a zip, skip it and carry on
+          entry.error = e instanceof FileError ? e.message : 'The file could not be read';
         }
       };
-      if (ext === '.zip') await walkZip(req.file.buffer, take);
-      else await take(name, req.file.buffer);
-      const r = await ingestActivities(query, req.user.id, found);
-      res.json({ files, failed_files: failed, found: found.length, inserted: r.inserted, duplicates: r.duplicates, skipped: r.skipped, ids: r.ids });
-    } catch (e) {
-      if (e instanceof FileError) {
-        return res.status(e.code === 'ZIP_TOO_LARGE' || e.code === 'ZIP_TOO_MANY' ? 413 : 400).json({ error: e.message });
+      for (const f of files) {
+        if (f.zip) await walkZip(f.buf, take);
+        else await take(f.name, f.buf);
       }
-      logger.error('[garmin] import failed');
-      res.status(500).json({ error: 'Server error' });
     } finally {
       parser.close().catch(() => {});
     }
-  });
+    const r = await ingestActivities(query, userId, found, { tz });
+    return {
+      files: perFile.length,
+      failed_files: perFile.filter((f) => f.error).length,
+      found: found.length,
+      inserted: r.inserted, duplicates: r.duplicates, skipped: r.skipped,
+      distance_m: r.distance_m, ids: r.ids,
+      results: perFile,
+    };
+  }
+
+  function importError(res, e) {
+    if (e instanceof FileError) {
+      return res.status(e.code === 'ZIP_TOO_LARGE' || e.code === 'ZIP_TOO_MANY' ? 413 : 400).json({ error: e.message });
+    }
+    logger.error('[garmin] import failed');
+    return res.status(500).json({ error: 'Server error' });
+  }
+
+  const tzOf = (req) => (typeof req.body?.tz === 'string' && validTz(req.body.tz) ? req.body.tz : null);
+
+  app.post('/api/running/import', guard, importLimiter, capBody,
+    runUpload(uploadSingle, 'Upload exactly one file in the "file" field'), async (req, res) => {
+      if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
+      const name = String(req.file.originalname || '');
+      const zip = path.extname(name).toLowerCase() === '.zip';
+      try {
+        const out = await importFiles(req.user.id, [{ name, buf: req.file.buffer, zip }], tzOf(req));
+        // A single bad track file is the request's error; inside a zip, bad files are skipped.
+        if (!zip && out.results[0]?.error) return res.status(400).json({ error: out.results[0].error });
+        res.json(out);
+      } catch (e) {
+        importError(res, e);
+      }
+    });
+
+  app.post('/api/running/import/batch', guard, batchLimiter, capBody,
+    runUpload(uploadBatch, `Upload 1 to ${BATCH_MAX_FILES} files in the "files" field`), async (req, res) => {
+      const files = Array.isArray(req.files) ? req.files : [];
+      if (!files.length) return res.status(400).json({ error: 'No files uploaded' });
+      try {
+        res.json(await importFiles(req.user.id, files.map((f) => ({ name: String(f.originalname || ''), buf: f.buffer })), tzOf(req)));
+      } catch (e) {
+        importError(res, e);
+      }
+    });
 
   // ======================= ROUTE → GPX (all members) =======================
 
@@ -227,7 +301,8 @@ function registerGarmin(app, deps) {
             expiresAt: c?.secret_expires_at ?? null,
             lastSyncAt: c?.last_sync_at ?? null,
             lastError: c?.last_error ?? null,
-            syncing: sync.isRunning(req.user.id, kind),
+            // A claim younger than 10 minutes means a sync is running (on any instance).
+            syncing: !!c?.sync_started_at && now() - new Date(c.sync_started_at).getTime() < 10 * 60 * 1000,
           };
         }),
       });
@@ -313,20 +388,20 @@ function registerGarmin(app, deps) {
   }
 
   if (businessOn) {
-    app.get('/api/garmin/business/authorize', guard, needKey, async (req, res) => {
+    // POST (it creates server-side state). Returns Garmin's authorize URL; redirect_uri is the
+    // frontend route /running/devices/callback, which POSTs { code, state } to the callback below.
+    app.post('/api/garmin/business/authorize', guard, needKey, async (req, res) => {
       try {
-        const o = oauth.begin(req.user.id);
+        const o = await oauth.begin(req.user.id);
         const out = await providers.business.connectInit(req, { state: o.state, codeChallenge: o.codeChallenge });
-        res.cookie(o.cookie.name, o.cookie.value, o.cookie.options);
         res.json({ url: out.url });
       } catch (e) {
         sendError(res, e);
       }
     });
 
-    app.get('/api/garmin/business/callback', guard, needKey, async (req, res) => {
-      const v = oauth.verifyCallback(req);
-      oauth.clearCookie(res); // single use, whatever the outcome
+    app.post('/api/garmin/business/callback', guard, needKey, async (req, res) => {
+      const v = await oauth.verify(req.user.id, req.body).catch(() => ({ ok: false })); // consumes the state
       if (!v.ok) return res.status(400).json({ error: 'Sign-in could not be verified. Please try again.' });
       try {
         await providers.business.connectComplete(req, v);

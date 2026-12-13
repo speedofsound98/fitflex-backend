@@ -95,10 +95,12 @@ const SCHEMA = [
      garmin_user_id    TEXT,
      last_sync_at      TIMESTAMPTZ,
      last_error        TEXT,
+     sync_started_at   TIMESTAMPTZ,  -- the sync claim (see claimSync); NULL = idle
      created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
      updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
      PRIMARY KEY (user_id, provider)
    )`,
+  `ALTER TABLE garmin_connections ADD COLUMN IF NOT EXISTS sync_started_at TIMESTAMPTZ`,
   // Business webhooks identify the athlete by Garmin's user id.
   `CREATE INDEX IF NOT EXISTS idx_garmin_conn_guid ON garmin_connections(provider, garmin_user_id)`,
   `CREATE TABLE IF NOT EXISTS garmin_daily (
@@ -110,7 +112,23 @@ const SCHEMA = [
      fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
      PRIMARY KEY (user_id, provider, date, kind)
    )`,
+  // OAuth2 sign-in state, server-side (no cookies: the frontend is cross-site and auth is a
+  // Bearer token). Only a SHA-256 of `state` is stored; the PKCE verifier is encrypted and
+  // bound to the user and the state. Rows are single use and expire after 10 minutes.
+  `CREATE TABLE IF NOT EXISTS garmin_oauth_states (
+     state_hash   TEXT PRIMARY KEY,
+     user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+     provider     TEXT NOT NULL CHECK (provider IN ('personal','business')),
+     verifier_enc BYTEA NOT NULL,
+     expires_at   TIMESTAMPTZ NOT NULL,
+     created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_garmin_oauth_user ON garmin_oauth_states(user_id, created_at DESC)`,
 ];
+
+const SYNC_CLAIM_TTL = '10 minutes';
+const OAUTH_STATE_TTL_S = 600;
+const OAUTH_MAX_PENDING = 5;
 
 // The run_activities changes Garmin needs. A1 owns running.js and applies these there;
 // they are exported so tests (and A1) use the exact same statements. Idempotent.
@@ -187,6 +205,65 @@ function createStore({ query, cipher }) {
     return r.rowCount > 0;
   }
 
+  // Atomic, cross-instance sync claim. Returns the claimed row (with sync_started_at set),
+  // or null if another sync holds a claim younger than 10 minutes. A crashed sync's claim
+  // simply expires. No advisory locks: query() takes a new pool client on every call.
+  async function claimSync(userId, provider) {
+    const r = await query(
+      // Millisecond precision so the JS Date we get back matches exactly in releaseSync().
+      `UPDATE garmin_connections SET sync_started_at=date_trunc('milliseconds', clock_timestamp())
+        WHERE user_id=$1 AND provider=$2
+          AND (sync_started_at IS NULL OR sync_started_at < NOW() - interval '${SYNC_CLAIM_TTL}')
+        RETURNING *`,
+      [userId, provider]
+    );
+    return r.rows[0] || null;
+  }
+
+  // Releases only our own claim (matched on its timestamp), never a newer one.
+  async function releaseSync(userId, provider, claimedAt) {
+    await query(
+      `UPDATE garmin_connections SET sync_started_at=NULL
+        WHERE user_id=$1 AND provider=$2 AND sync_started_at=$3`,
+      [userId, provider, claimedAt]
+    );
+  }
+
+  const stateHash = (state) => crypto.createHash('sha256').update(String(state)).digest('hex');
+  const verifierAad = (userId, provider, hash) => `${userId}:${provider}:oauth:${hash}`;
+
+  async function saveOAuthState(userId, provider, state, verifier) {
+    const hash = stateHash(state);
+    await query(`DELETE FROM garmin_oauth_states WHERE expires_at < NOW()`);
+    // Keep at most a few pending sign-ins per user.
+    await query(
+      `DELETE FROM garmin_oauth_states WHERE user_id=$1 AND state_hash IN (
+         SELECT state_hash FROM garmin_oauth_states WHERE user_id=$1
+          ORDER BY created_at DESC OFFSET $2)`,
+      [userId, OAUTH_MAX_PENDING - 1]
+    );
+    await query(
+      `INSERT INTO garmin_oauth_states (state_hash, user_id, provider, verifier_enc, expires_at)
+       VALUES ($1,$2,$3,$4, NOW() + make_interval(secs => $5))`,
+      [hash, userId, provider, cipher.encrypt(verifier, verifierAad(userId, provider, hash)), OAUTH_STATE_TTL_S]
+    );
+  }
+
+  // Single use: the row is deleted by the same statement that reads it, and only if it belongs
+  // to this user and hasn't expired. Returns the PKCE verifier, or null.
+  async function takeOAuthState(userId, provider, state) {
+    if (typeof state !== 'string' || !state || state.length > 256) return null;
+    const hash = stateHash(state);
+    const r = await query(
+      `DELETE FROM garmin_oauth_states
+        WHERE state_hash=$1 AND user_id=$2 AND provider=$3 AND expires_at > NOW()
+        RETURNING verifier_enc`,
+      [hash, userId, provider]
+    );
+    if (!r.rows[0]) return null;
+    try { return cipher.decrypt(r.rows[0].verifier_enc, verifierAad(userId, provider, hash)); } catch { return null; }
+  }
+
   async function findByGarminUserId(provider, garminUserId) {
     const r = await query(`SELECT * FROM garmin_connections WHERE provider=$1 AND garmin_user_id=$2`, [provider, String(garminUserId)]);
     return r.rows[0] || null;
@@ -209,6 +286,7 @@ function createStore({ query, cipher }) {
   return {
     ready, getConnection, listConnections, listAllConnections, saveConnection, saveAccess,
     readSecret, readAccess, markSynced, markError, deleteConnection, findByGarminUserId, saveDailies,
+    claimSync, releaseSync, saveOAuthState, takeOAuthState,
   };
 }
 
