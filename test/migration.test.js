@@ -31,6 +31,8 @@ const JWT_SECRET = 'test-jwt-secret-migration';
 function renderEnv(port) {
   return {
     PATH: process.env.PATH, HOME: process.env.HOME,
+    // libpq falls back to the OS user when the URL has no user name (local dev; CI's URL has one)
+    ...Object.fromEntries(['USER', 'PGUSER', 'PGPASSWORD'].filter(k => process.env[k]).map(k => [k, process.env[k]])),
     NODE_ENV: 'production',
     PORT: String(port),
     DATABASE_URL: DB_URL,
