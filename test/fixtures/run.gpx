@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx creator="Garmin Connect" version="1.1" xmlns="http://www.topografix.com/GPX/1/1">
+  <metadata><time>2026-11-03T06:00:00.000Z</time></metadata>
+  <trk>
+    <name>Tel Aviv Running</name>
+    <type>running</type>
+    <trkseg>
+      <trkpt lat="32.0800000" lon="34.78"><ele>10</ele><time>2026-11-03T06:00:00.000Z</time></trkpt>
+      <trkpt lat="32.0813500" lon="34.78"><ele>13</ele><time>2026-11-03T06:01:00.000Z</time></trkpt>
+      <trkpt lat="32.0827000" lon="34.78"><ele>16</ele><time>2026-11-03T06:02:00.000Z</time></trkpt>
+      <trkpt lat="32.0840500" lon="34.78"><ele>19</ele><time>2026-11-03T06:03:00.000Z</time></trkpt>
+      <trkpt lat="32.0854000" lon="34.78"><ele>22</ele><time>2026-11-03T06:04:00.000Z</time></trkpt>
+      <trkpt lat="32.0867500" lon="34.78"><ele>10</ele><time>2026-11-03T06:05:00.000Z</time></trkpt>
+      <trkpt lat="32.0881000" lon="34.78"><ele>13</ele><time>2026-11-03T06:06:00.000Z</time></trkpt>
+      <trkpt lat="32.0894500" lon="34.78"><ele>16</ele><time>2026-11-03T06:07:00.000Z</time></trkpt>
+      <trkpt lat="32.0908000" lon="34.78"><ele>19</ele><time>2026-11-03T06:08:00.000Z</time></trkpt>
+      <trkpt lat="32.0921500" lon="34.78"><ele>22</ele><time>2026-11-03T06:09:00.000Z</time></trkpt>
+      <trkpt lat="32.0935000" lon="34.78"><ele>10</ele><time>2026-11-03T06:10:00.000Z</time></trkpt>
+      <trkpt lat="32.0948500" lon="34.78"><ele>13</ele><time>2026-11-03T06:11:00.000Z</time></trkpt>
+      <trkpt lat="32.0962000" lon="34.78"><ele>16</ele><time>2026-11-03T06:12:00.000Z</time></trkpt>
+      <trkpt lat="32.0975500" lon="34.78"><ele>19</ele><time>2026-11-03T06:13:00.000Z</time></trkpt>
+      <trkpt lat="32.0989000" lon="34.78"><ele>22</ele><time>2026-11-03T06:14:00.000Z</time></trkpt>
+      <trkpt lat="32.1002500" lon="34.78"><ele>10</ele><time>2026-11-03T06:15:00.000Z</time></trkpt>
+      <trkpt lat="32.1016000" lon="34.78"><ele>13</ele><time>2026-11-03T06:16:00.000Z</time></trkpt>
+      <trkpt lat="32.1029500" lon="34.78"><ele>16</ele><time>2026-11-03T06:17:00.000Z</time></trkpt>
+      <trkpt lat="32.1043000" lon="34.78"><ele>19</ele><time>2026-11-03T06:18:00.000Z</time></trkpt>
+      <trkpt lat="32.1056500" lon="34.78"><ele>22</ele><time>2026-11-03T06:19:00.000Z</time></trkpt>
+      <trkpt lat="32.1070000" lon="34.78"><ele>10</ele><time>2026-11-03T06:20:00.000Z</time></trkpt>
+    </trkseg>
+  </trk>
+</gpx>
