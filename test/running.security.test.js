@@ -250,7 +250,7 @@ test('mass assignment: prefs ignore unknown keys', async () => {
   const a = await makeUser();
   await api().patch('/api/running/prefs').set(auth(a)).send({ unit: 'mi', admin: true, user_id: 99 });
   const stored = (await pool.query('SELECT running_prefs FROM users WHERE id=$1', [a])).rows[0].running_prefs;
-  assert.deepEqual(Object.keys(stored).sort(), ['unit', 'weekly_goal_km']);
+  assert.deepEqual(Object.keys(stored).sort(), ['unit', 'visibility', 'weekly_goal_km']);
 });
 
 // ======================= body limits =======================

@@ -7,7 +7,9 @@ const MAX_WAYPOINTS = 500;
 const MAX_GEOMETRY = 10000;
 const THUMB_POINTS = 60;
 const DAY_MS = 864e5;
-const DEFAULT_PREFS = { unit: 'km', weekly_goal_km: null };
+// visibility: who else can see your running. Private by default; 'friends' = mutual follows.
+const VISIBILITY = ['private', 'friends', 'public'];
+const DEFAULT_PREFS = { unit: 'km', weekly_goal_km: null, visibility: 'private' };
 const { rateLimit, MemoryStore } = require('express-rate-limit');
 
 // Strict number parsing: real JSON numbers, or plain numeric strings (query params).
@@ -485,6 +487,10 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
         next.weekly_goal_km = Math.round(g * 10) / 10;
       }
     }
+    if (body.visibility !== undefined) {
+      if (!VISIBILITY.includes(body.visibility)) return res.status(400).json({ error: 'Visibility must be private, friends or public' });
+      next.visibility = body.visibility;
+    }
     try {
       const prefs = { ...(await getPrefs(req.user.id)), ...next };
       await query(`UPDATE users SET running_prefs=$2 WHERE id=$1`, [req.user.id, JSON.stringify(prefs)]);
@@ -497,80 +503,176 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
   // ======================= STATS =======================
   // Weekly buckets are Monday-start in the caller's timezone; empty weeks are zeros.
 
+  // Weekly buckets, this week's days and totals for one runner. Shared by your own Progress
+  // page and by the read-only view of another runner (which never gets geometry or notes).
+  async function computeStats(uid, tz, weeks) {
+    const weekly = await query(
+      `WITH w AS (
+         SELECT generate_series(
+           date_trunc('week', now() AT TIME ZONE $2) - ($3::int - 1) * interval '1 week',
+           date_trunc('week', now() AT TIME ZONE $2),
+           interval '1 week') AS week_start)
+       SELECT to_char(w.week_start, 'YYYY-MM-DD') AS week_start,
+              COALESCE(SUM(a.distance_m), 0)        AS distance_m,
+              COALESCE(SUM(a.duration_s), 0)        AS duration_s,
+              COALESCE(SUM(a.elevation_gain_m), 0)  AS elevation_gain_m,
+              COUNT(a.id)                           AS runs
+         FROM w LEFT JOIN run_activities a
+           ON a.user_id = $1 AND date_trunc('week', a.started_at AT TIME ZONE $2) = w.week_start
+        GROUP BY w.week_start ORDER BY w.week_start`,
+      [uid, tz, weeks]
+    );
+
+    const days = await query(
+      `WITH d AS (
+         SELECT generate_series(
+           date_trunc('week', now() AT TIME ZONE $2),
+           date_trunc('week', now() AT TIME ZONE $2) + interval '6 days',
+           interval '1 day') AS day)
+       SELECT to_char(d.day, 'YYYY-MM-DD') AS date,
+              COALESCE(SUM(a.distance_m), 0) AS distance_m,
+              COUNT(a.id)                    AS runs
+         FROM d LEFT JOIN run_activities a
+           ON a.user_id = $1 AND date_trunc('day', a.started_at AT TIME ZONE $2) = d.day
+        GROUP BY d.day ORDER BY d.day`,
+      [uid, tz]
+    );
+
+    const totals = await query(
+      `SELECT
+         COALESCE(SUM(distance_m) FILTER (WHERE started_at AT TIME ZONE $2 >= date_trunc('month', now() AT TIME ZONE $2)), 0) AS month_m,
+         COUNT(*)                 FILTER (WHERE started_at AT TIME ZONE $2 >= date_trunc('month', now() AT TIME ZONE $2))      AS month_runs,
+         COALESCE(SUM(distance_m) FILTER (WHERE started_at AT TIME ZONE $2 >= date_trunc('year',  now() AT TIME ZONE $2)), 0) AS ytd_m,
+         COUNT(*)                 FILTER (WHERE started_at AT TIME ZONE $2 >= date_trunc('year',  now() AT TIME ZONE $2))      AS ytd_runs,
+         COALESCE(SUM(distance_m), 0) AS all_m,
+         COUNT(*)                     AS all_runs,
+         MAX(distance_m)              AS longest_m,
+         MIN(duration_s::float8 / distance_m) FILTER (WHERE distance_m >= 1000) AS best_pace_s_per_m
+       FROM run_activities WHERE user_id = $1`,
+      [uid, tz]
+    );
+
+    const t = totals.rows[0];
+    const weeklyRows = weekly.rows.map(w => ({
+      week_start: w.week_start,
+      distance_m: Number(w.distance_m),
+      duration_s: Number(w.duration_s),
+      elevation_gain_m: Number(w.elevation_gain_m),
+      runs: Number(w.runs),
+    }));
+    return {
+      tz,
+      weekly: weeklyRows,
+      this_week: {
+        ...weeklyRows[weeklyRows.length - 1],
+        days: days.rows.map(d => ({ date: d.date, distance_m: Number(d.distance_m), runs: Number(d.runs) })),
+      },
+      totals: {
+        month: { distance_m: Number(t.month_m), runs: Number(t.month_runs) },
+        ytd: { distance_m: Number(t.ytd_m), runs: Number(t.ytd_runs) },
+        all: { distance_m: Number(t.all_m), runs: Number(t.all_runs) },
+        longest_m: num(t.longest_m),
+        best_pace_s_per_km: t.best_pace_s_per_m == null ? null : Math.round(Number(t.best_pace_s_per_m) * 1000),
+      },
+    };
+  }
+
   app.get('/api/running/stats', guard, async (req, res) => {
     const weeks = intIn(req.query.weeks, 1, 104) || 12;
     const tz = validTz(req.query.tz) ? req.query.tz : 'UTC';
-    const uid = req.user.id;
     try {
-      const weekly = await query(
-        `WITH w AS (
-           SELECT generate_series(
-             date_trunc('week', now() AT TIME ZONE $2) - ($3::int - 1) * interval '1 week',
-             date_trunc('week', now() AT TIME ZONE $2),
-             interval '1 week') AS week_start)
-         SELECT to_char(w.week_start, 'YYYY-MM-DD') AS week_start,
-                COALESCE(SUM(a.distance_m), 0)        AS distance_m,
-                COALESCE(SUM(a.duration_s), 0)        AS duration_s,
-                COALESCE(SUM(a.elevation_gain_m), 0)  AS elevation_gain_m,
-                COUNT(a.id)                           AS runs
-           FROM w LEFT JOIN run_activities a
-             ON a.user_id = $1 AND date_trunc('week', a.started_at AT TIME ZONE $2) = w.week_start
-          GROUP BY w.week_start ORDER BY w.week_start`,
-        [uid, tz, weeks]
-      );
+      res.json({ ...(await computeStats(req.user.id, tz, weeks)), prefs: await getPrefs(req.user.id) });
+    } catch {
+      res.status(500).json({ error: 'Server error' });
+    }
+  });
 
-      const days = await query(
-        `WITH d AS (
-           SELECT generate_series(
-             date_trunc('week', now() AT TIME ZONE $2),
-             date_trunc('week', now() AT TIME ZONE $2) + interval '6 days',
-             interval '1 day') AS day)
-         SELECT to_char(d.day, 'YYYY-MM-DD') AS date,
-                COALESCE(SUM(a.distance_m), 0) AS distance_m,
-                COUNT(a.id)                    AS runs
-           FROM d LEFT JOIN run_activities a
-             ON a.user_id = $1 AND date_trunc('day', a.started_at AT TIME ZONE $2) = d.day
-          GROUP BY d.day ORDER BY d.day`,
-        [uid, tz]
-      );
+  // ======================= OTHER RUNNERS =======================
+  // Each member picks who sees their running (prefs.visibility):
+  //   private → only them · friends → people they follow who follow them back · public → any signed-in member.
+  // Others get weekly stats, totals and a recent-runs list: never GPS geometry, notes, route names or goals.
+  // The can_view rule is spelled out in each query below (the SQL lint bans ${} fragments); keep them in step.
 
-      const totals = await query(
-        `SELECT
-           COALESCE(SUM(distance_m) FILTER (WHERE started_at AT TIME ZONE $2 >= date_trunc('month', now() AT TIME ZONE $2)), 0) AS month_m,
-           COUNT(*)                 FILTER (WHERE started_at AT TIME ZONE $2 >= date_trunc('month', now() AT TIME ZONE $2))      AS month_runs,
-           COALESCE(SUM(distance_m) FILTER (WHERE started_at AT TIME ZONE $2 >= date_trunc('year',  now() AT TIME ZONE $2)), 0) AS ytd_m,
-           COUNT(*)                 FILTER (WHERE started_at AT TIME ZONE $2 >= date_trunc('year',  now() AT TIME ZONE $2))      AS ytd_runs,
-           COALESCE(SUM(distance_m), 0) AS all_m,
-           COUNT(*)                     AS all_runs,
-           MAX(distance_m)              AS longest_m,
-           MIN(duration_s::float8 / distance_m) FILTER (WHERE distance_m >= 1000) AS best_pace_s_per_m
-         FROM run_activities WHERE user_id = $1`,
-        [uid, tz]
-      );
+  // GET /api/running/people            → your followers, people you follow, and public runners
+  // GET /api/running/people?q=name     → member search by name (≥ 2 chars), for finding friends to follow
+  app.get('/api/running/people', guard, writeLimiter, async (req, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 50) : '';
+    const me = req.user.id;
+    try {
+      let r;
+      if (q) {
+        if (q.length < 2) return res.json({ people: [] });
+        const like = `%${q.replace(/[\\%_]/g, c => `\\${c}`)}%`;
+        // Only members who keep their name public (users.public_fields, default 'name') are searchable.
+        r = await query(
+          `SELECT u.id, u.name,
+                  EXISTS (SELECT 1 FROM user_follows f WHERE f.follower_id = $1 AND f.following_id = u.id) AS i_follow,
+                  EXISTS (SELECT 1 FROM user_follows f WHERE f.follower_id = u.id AND f.following_id = $1) AS follows_me,
+                  (COALESCE(u.running_prefs->>'visibility', 'private') = 'public'
+                    OR (COALESCE(u.running_prefs->>'visibility', 'private') = 'friends'
+                        AND EXISTS (SELECT 1 FROM user_follows f1 WHERE f1.follower_id = $1 AND f1.following_id = u.id)
+                        AND EXISTS (SELECT 1 FROM user_follows f2 WHERE f2.follower_id = u.id AND f2.following_id = $1))) AS can_view
+             FROM users u
+            WHERE u.id <> $1 AND u.name ILIKE $2
+              AND (',' || COALESCE(u.public_fields, 'name') || ',') LIKE '%,name,%'
+            ORDER BY u.name LIMIT 20`,
+          [me, like]
+        );
+      } else {
+        r = await query(
+          `SELECT u.id, u.name,
+                  EXISTS (SELECT 1 FROM user_follows f WHERE f.follower_id = $1 AND f.following_id = u.id) AS i_follow,
+                  EXISTS (SELECT 1 FROM user_follows f WHERE f.follower_id = u.id AND f.following_id = $1) AS follows_me,
+                  (COALESCE(u.running_prefs->>'visibility', 'private') = 'public'
+                    OR (COALESCE(u.running_prefs->>'visibility', 'private') = 'friends'
+                        AND EXISTS (SELECT 1 FROM user_follows f1 WHERE f1.follower_id = $1 AND f1.following_id = u.id)
+                        AND EXISTS (SELECT 1 FROM user_follows f2 WHERE f2.follower_id = u.id AND f2.following_id = $1))) AS can_view
+             FROM users u
+            WHERE u.id <> $1
+              AND (EXISTS (SELECT 1 FROM user_follows f WHERE f.follower_id = $1 AND f.following_id = u.id)
+                OR EXISTS (SELECT 1 FROM user_follows f WHERE f.follower_id = u.id AND f.following_id = $1)
+                OR COALESCE(u.running_prefs->>'visibility', 'private') = 'public')
+            ORDER BY (SELECT MAX(started_at) FROM run_activities a WHERE a.user_id = u.id) DESC NULLS LAST, u.name
+            LIMIT 50`,
+          [me]
+        );
+      }
+      res.json({ people: r.rows });
+    } catch {
+      res.status(500).json({ error: 'Server error' });
+    }
+  });
 
-      const t = totals.rows[0];
-      const weeklyRows = weekly.rows.map(w => ({
-        week_start: w.week_start,
-        distance_m: Number(w.distance_m),
-        duration_s: Number(w.duration_s),
-        elevation_gain_m: Number(w.elevation_gain_m),
-        runs: Number(w.runs),
-      }));
+  // GET /api/running/users/:id?tz= — a runner's progress, if they share it with you.
+  // Not shared and doesn't exist look the same (404), so this can't probe settings.
+  app.get('/api/running/users/:id', guard, async (req, res) => {
+    const id = idParam(req);
+    const me = req.user.id;
+    const tz = validTz(req.query.tz) ? req.query.tz : 'UTC';
+    if (!id) return res.status(404).json({ error: 'Not available' });
+    try {
+      const u = await query(
+        `SELECT u.id, u.name, COALESCE(u.running_prefs->>'visibility', 'private') AS visibility,
+                (u.id = $1 OR (COALESCE(u.running_prefs->>'visibility', 'private') = 'public'
+                    OR (COALESCE(u.running_prefs->>'visibility', 'private') = 'friends'
+                        AND EXISTS (SELECT 1 FROM user_follows f1 WHERE f1.follower_id = $1 AND f1.following_id = u.id)
+                        AND EXISTS (SELECT 1 FROM user_follows f2 WHERE f2.follower_id = u.id AND f2.following_id = $1)))) AS can_view
+           FROM users u WHERE u.id = $2`,
+        [me, id]
+      );
+      const runner = u.rows[0];
+      if (!runner || !runner.can_view) return res.status(404).json({ error: 'Not available' });
+      const recent = await query(
+        `SELECT id, title, started_at, distance_m, duration_s, elevation_gain_m
+           FROM run_activities WHERE user_id = $1 ORDER BY started_at DESC, id DESC LIMIT 10`,
+        [id]
+      );
+      const stats = await computeStats(id, tz, 12);
+      delete stats.this_week.days;
       res.json({
-        tz,
-        weekly: weeklyRows,
-        this_week: {
-          ...weeklyRows[weeklyRows.length - 1],
-          days: days.rows.map(d => ({ date: d.date, distance_m: Number(d.distance_m), runs: Number(d.runs) })),
-        },
-        totals: {
-          month: { distance_m: Number(t.month_m), runs: Number(t.month_runs) },
-          ytd: { distance_m: Number(t.ytd_m), runs: Number(t.ytd_runs) },
-          all: { distance_m: Number(t.all_m), runs: Number(t.all_runs) },
-          longest_m: num(t.longest_m),
-          best_pace_s_per_km: t.best_pace_s_per_m == null ? null : Math.round(Number(t.best_pace_s_per_m) * 1000),
-        },
-        prefs: await getPrefs(uid),
+        runner: { id: runner.id, name: runner.name, visibility: runner.visibility },
+        ...stats,
+        recent: recent.rows,
       });
     } catch {
       res.status(500).json({ error: 'Server error' });

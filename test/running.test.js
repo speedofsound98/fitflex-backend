@@ -199,10 +199,10 @@ test('timezone changes which week a late-Sunday run lands in', async () => {
 
 test('prefs: unit + weekly goal validate and persist', async () => {
   const u = await makeUser();
-  assert.deepEqual((await request(app).get('/api/running/prefs').set(auth(u))).body.prefs, { unit: 'km', weekly_goal_km: null });
+  assert.deepEqual((await request(app).get('/api/running/prefs').set(auth(u))).body.prefs, { unit: 'km', weekly_goal_km: null, visibility: 'private' });
   assert.equal((await request(app).patch('/api/running/prefs').set(auth(u)).send({ unit: 'furlongs' })).status, 400);
   const res = await request(app).patch('/api/running/prefs').set(auth(u)).send({ unit: 'mi', weekly_goal_km: 40 });
-  assert.deepEqual(res.body.prefs, { unit: 'mi', weekly_goal_km: 40 });
+  assert.deepEqual(res.body.prefs, { unit: 'mi', weekly_goal_km: 40, visibility: 'private' });
   assert.equal((await request(app).get('/api/running/stats').set(auth(u))).body.prefs.unit, 'mi');
 });
 

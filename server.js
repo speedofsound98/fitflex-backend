@@ -2488,13 +2488,18 @@ app.get('/api/users/:userId/groups', requireAuth, async (req, res) => {
 app.post('/api/users/:id/follow', requireUser, async (req, res) => {
   const followingId = Number(req.params.id);
   const followerId = req.user.id;
+  if (!Number.isInteger(followingId) || followingId < 1 || followingId > 2147483647) return res.status(400).json({ error: 'Invalid user id' });
   if (followerId === followingId) return res.status(400).json({ error: 'Cannot follow yourself' });
   try {
-    await query(
-      'INSERT INTO user_follows (follower_id, following_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
+    const ins = await query(
+      `INSERT INTO user_follows (follower_id, following_id)
+       SELECT $1, id FROM users WHERE id=$2
+       ON CONFLICT DO NOTHING RETURNING id`,
       [followerId, followingId]
     );
-    if (!Number.isInteger(followingId)) return res.status(400).json({ error: 'Invalid user id' });
+    const exists = ins.rows.length || (await query('SELECT 1 FROM users WHERE id=$1', [followingId])).rows.length;
+    if (!exists) return res.status(404).json({ error: 'User not found' });
+    if (!ins.rows.length) return res.json({ ok: true }); // already following: no second notification
     const follower = await query('SELECT name FROM users WHERE id=$1', [followerId]);
     await createNotification({
       recipientType: 'user', recipientId: followingId,
@@ -2509,6 +2514,7 @@ app.post('/api/users/:id/follow', requireUser, async (req, res) => {
 app.delete('/api/users/:id/follow', requireUser, async (req, res) => {
   const followingId = Number(req.params.id);
   const followerId = req.user.id;
+  if (!Number.isInteger(followingId) || followingId < 1 || followingId > 2147483647) return res.status(400).json({ error: 'Invalid user id' });
   try {
     await query('DELETE FROM user_follows WHERE follower_id=$1 AND following_id=$2', [followerId, followingId]);
     res.json({ ok: true });
