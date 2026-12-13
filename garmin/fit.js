@@ -11,6 +11,7 @@
 //   - every output is capped at MAX_POINTS points and clamped to sane ranges by ingest.js.
 
 const path = require('path');
+const { buildDetails } = require('./details');
 const { Worker } = require('worker_threads');
 
 const MAX_POINTS = 10000;
@@ -80,7 +81,7 @@ function elevationGain(alts) {
   return Math.round(gain);
 }
 
-function finish({ sport, started_at, distance_m, duration_s, elevation_gain_m, pts, title }) {
+function finish({ sport, started_at, distance_m, duration_s, elevation_gain_m, pts, title, details }) {
   return {
     sport,
     started_at: started_at instanceof Date && !Number.isNaN(started_at.getTime()) ? started_at.toISOString() : null,
@@ -89,6 +90,7 @@ function finish({ sport, started_at, distance_m, duration_s, elevation_gain_m, p
     elevation_gain_m: Number.isFinite(elevation_gain_m) ? Math.round(elevation_gain_m) : null,
     geometry: toGeometry(pts),
     title: typeof title === 'string' && title.trim() ? title.trim().slice(0, 120) : null,
+    details: details || null,
   };
 }
 
@@ -126,7 +128,7 @@ function parseGpx(buf) {
   if (!gpx) throw new FileError('GPX_INVALID', 'Not a GPX file');
   const out = [];
   for (const trk of arr(gpx.trk)) {
-    const pts = [], alts = [], times = [];
+    const pts = [], alts = [], times = [], samples = [];
     for (const seg of arr(trk.trkseg)) {
       for (const p of arr(seg.trkpt)) {
         const lat = numOrNaN(p['@lat']), lng = numOrNaN(p['@lon']);
@@ -135,6 +137,11 @@ function parseGpx(buf) {
         alts.push(numOrNaN(p.ele));
         const t = dateOrNull(p.time);
         if (t) times.push(t.getTime());
+        // Garmin's TrackPointExtension: hr (bpm), cad (per-leg rpm → ×2 for steps/min)
+        const ext = p.extensions?.TrackPointExtension || {};
+        const cad = numOrNaN(ext.cad);
+        if (t) samples.push({ t: t.getTime(), lat, lng, alt: numOrNaN(p.ele), hr: numOrNaN(ext.hr),
+          cad: Number.isFinite(cad) ? cad * 2 : null, pwr: numOrNaN(p.extensions?.power), temp: numOrNaN(ext.atemp) });
         if (pts.length > MAX_POINTS * 20) throw new FileError('TOO_MANY_POINTS', 'The track has too many points');
       }
     }
@@ -153,6 +160,7 @@ function parseGpx(buf) {
       elevation_gain_m: elevationGain(alts),
       pts,
       title: typeof trk.name === 'string' ? trk.name : null,
+      details: buildDetails({ format: 'gpx', samples }),
     }));
   }
   return out;
@@ -164,35 +172,85 @@ function parseTcx(buf) {
   if (!db) throw new FileError('TCX_INVALID', 'Not a TCX file');
   const out = [];
   for (const act of arr(db.Activities?.Activity)) {
-    const pts = [], alts = [];
-    let dist = 0, dur = 0, haveDist = false;
+    const pts = [], alts = [], samples = [], laps = [];
+    let dist = 0, dur = 0, haveDist = false, calories = 0, haveCal = false;
+    const actStart = dateOrNull(act.Id) || dateOrNull(arr(act.Lap)[0]?.['@StartTime']);
     for (const lap of arr(act.Lap)) {
       const ld = numOrNaN(lap.DistanceMeters), lt = numOrNaN(lap.TotalTimeSeconds);
       if (Number.isFinite(ld)) { dist += ld; haveDist = true; }
       if (Number.isFinite(lt)) dur += lt;
+      const lc = numOrNaN(lap.Calories);
+      if (Number.isFinite(lc)) { calories += lc; haveCal = true; }
+      const lx = lap.Extensions?.LX || {};
+      const lStart = dateOrNull(lap['@StartTime']);
+      const lCad = numOrNaN(lx.AvgRunCadence);
+      laps.push({
+        start_s: lStart && actStart ? (lStart - actStart) / 1000 : null,
+        distance_m: ld, duration_s: lt, calories: lc,
+        avg_hr: numOrNaN(lap.AverageHeartRateBpm?.Value), max_hr: numOrNaN(lap.MaximumHeartRateBpm?.Value),
+        avg_cadence: Number.isFinite(lCad) ? lCad * 2 : null, avg_power: numOrNaN(lx.AvgWatts), avg_speed: numOrNaN(lx.AvgSpeed),
+      });
       for (const trk of arr(lap.Track)) {
         for (const tp of arr(trk.Trackpoint)) {
           const lat = numOrNaN(tp.Position?.LatitudeDegrees), lng = numOrNaN(tp.Position?.LongitudeDegrees);
           alts.push(numOrNaN(tp.AltitudeMeters));
           if (validLatLng(lat, lng)) pts.push([lat, lng]);
+          const t = dateOrNull(tp.Time);
+          const tpx = tp.Extensions?.TPX || {};
+          const rc = numOrNaN(tpx.RunCadence), bc = numOrNaN(tp.Cadence);
+          if (t) samples.push({
+            t: t.getTime(), lat: validLatLng(lat, lng) ? lat : null, lng: validLatLng(lat, lng) ? lng : null,
+            alt: numOrNaN(tp.AltitudeMeters), d: numOrNaN(tp.DistanceMeters), hr: numOrNaN(tp.HeartRateBpm?.Value),
+            cad: Number.isFinite(rc) ? rc * 2 : Number.isFinite(bc) ? bc * 2 : null,
+            spd: numOrNaN(tpx.Speed), pwr: numOrNaN(tpx.Watts),
+          });
           if (alts.length > MAX_POINTS * 20) throw new FileError('TOO_MANY_POINTS', 'The track has too many points');
         }
       }
     }
     out.push(finish({
       sport: normalizeSport(act['@Sport']),
-      started_at: dateOrNull(act.Id) || dateOrNull(arr(act.Lap)[0]?.['@StartTime']),
+      started_at: actStart,
       distance_m: haveDist ? dist : trackLength(pts),
       duration_s: dur,
       elevation_gain_m: elevationGain(alts),
       pts,
       title: null,
+      details: buildDetails({
+        format: 'tcx',
+        device: typeof act.Creator?.Name === 'string' ? act.Creator.Name : null,
+        summary: { moving_s: dur, calories: haveCal ? calories : null },
+        samples, laps,
+      }),
     }));
   }
   return out;
 }
 
 // ---------- FIT ----------
+
+// FIT running cadence is strides per minute (one foot); watches show steps per minute.
+function runCadence(c, frac) {
+  const n = numOrNaN(c);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  const f = numOrNaN(frac);
+  return (n + (Number.isFinite(f) ? f : 0)) * 2;
+}
+
+// "Garmin fr965" etc. from file_id / device_info; free text, cleaned again in details.js.
+function fitDevice(data) {
+  const ids = [].concat(data?.file_ids || [], data?.file_id || [], data?.device_infos || []);
+  for (const d of ids) {
+    if (!d || typeof d !== 'object') continue;
+    const name = d.product_name || d.garmin_product || d.product;
+    if (typeof name === 'string' && name.trim()) {
+      const maker = typeof d.manufacturer === 'string' ? d.manufacturer : '';
+      const label = `${maker ? maker[0].toUpperCase() + maker.slice(1) + ' ' : ''}${name}`.replace(/_/g, ' ');
+      return label.slice(0, 60);
+    }
+  }
+  return null;
+}
 
 async function parseFit(buf) {
   const FitParser = require('fit-file-parser').default;
@@ -204,6 +262,8 @@ async function parseFit(buf) {
   }
   const records = Array.isArray(data?.records) ? data.records : [];
   const sessions = Array.isArray(data?.sessions) ? data.sessions : [];
+  const allLaps = Array.isArray(data?.laps) ? data.laps : [];
+  const device = fitDevice(data);
   const out = [];
   for (const s of sessions) {
     const start = dateOrNull(s.start_time);
@@ -214,12 +274,33 @@ async function parseFit(buf) {
       const t = dateOrNull(r.timestamp);
       return sessions.length === 1 || (t && t >= start && (!end || t <= end));
     });
-    const pts = [], alts = [];
+    const pts = [], alts = [], samples = [];
     for (const r of inSession) {
       const lat = numOrNaN(r.position_lat), lng = numOrNaN(r.position_long);
-      if (validLatLng(lat, lng)) pts.push([lat, lng]);
+      const ok = validLatLng(lat, lng);
+      if (ok) pts.push([lat, lng]);
       alts.push(numOrNaN(r.enhanced_altitude ?? r.altitude));
+      const t = dateOrNull(r.timestamp);
+      if (t) samples.push({
+        t: t.getTime(), lat: ok ? lat : null, lng: ok ? lng : null,
+        alt: numOrNaN(r.enhanced_altitude ?? r.altitude), d: numOrNaN(r.distance),
+        hr: numOrNaN(r.heart_rate), cad: runCadence(r.cadence, r.fractional_cadence),
+        pwr: numOrNaN(r.power), spd: numOrNaN(r.enhanced_speed ?? r.speed), temp: numOrNaN(r.temperature),
+      });
     }
+    const laps = allLaps
+      .filter((l) => { const t = dateOrNull(l.start_time); return sessions.length === 1 || (t && t >= start && (!end || t <= end)); })
+      .map((l) => {
+        const ls = dateOrNull(l.start_time);
+        return {
+          start_s: ls ? (ls - start) / 1000 : null,
+          distance_m: numOrNaN(l.total_distance), duration_s: numOrNaN(l.total_timer_time ?? l.total_elapsed_time),
+          avg_hr: numOrNaN(l.avg_heart_rate), max_hr: numOrNaN(l.max_heart_rate),
+          avg_cadence: runCadence(l.avg_running_cadence ?? l.avg_cadence, l.avg_fractional_cadence),
+          avg_power: numOrNaN(l.avg_power), avg_speed: numOrNaN(l.enhanced_avg_speed ?? l.avg_speed),
+          elevation_gain_m: numOrNaN(l.total_ascent), elevation_loss_m: numOrNaN(l.total_descent), calories: numOrNaN(l.total_calories),
+        };
+      });
     const timer = numOrNaN(s.total_timer_time);
     const ascent = numOrNaN(s.total_ascent);
     const dist = numOrNaN(s.total_distance);
@@ -231,6 +312,25 @@ async function parseFit(buf) {
       elevation_gain_m: Number.isFinite(ascent) ? ascent : elevationGain(alts),
       pts,
       title: null,
+      details: buildDetails({
+        format: 'fit', device, samples, laps,
+        summary: {
+          elapsed_s: elapsed, moving_s: timer, calories: numOrNaN(s.total_calories),
+          avg_hr: numOrNaN(s.avg_heart_rate), max_hr: numOrNaN(s.max_heart_rate), min_hr: numOrNaN(s.min_heart_rate),
+          avg_cadence: runCadence(s.avg_running_cadence ?? s.avg_cadence, s.avg_fractional_cadence),
+          max_cadence: runCadence(s.max_running_cadence ?? s.max_cadence, s.max_fractional_cadence),
+          avg_power: numOrNaN(s.avg_power), max_power: numOrNaN(s.max_power), normalized_power: numOrNaN(s.normalized_power),
+          avg_speed: numOrNaN(s.enhanced_avg_speed ?? s.avg_speed), max_speed: numOrNaN(s.enhanced_max_speed ?? s.max_speed),
+          elevation_loss_m: numOrNaN(s.total_descent),
+          min_alt_m: numOrNaN(s.enhanced_min_altitude ?? s.min_altitude), max_alt_m: numOrNaN(s.enhanced_max_altitude ?? s.max_altitude),
+          avg_temp_c: numOrNaN(s.avg_temperature), max_temp_c: numOrNaN(s.max_temperature), min_temp_c: numOrNaN(s.min_temperature),
+          training_effect: numOrNaN(s.total_training_effect), anaerobic_effect: numOrNaN(s.total_anaerobic_training_effect),
+          avg_vertical_oscillation_mm: numOrNaN(s.avg_vertical_oscillation),
+          avg_ground_contact_ms: numOrNaN(s.avg_stance_time),
+          avg_stride_m: Number.isFinite(numOrNaN(s.avg_step_length)) ? numOrNaN(s.avg_step_length) / 1000 : null,
+          avg_vertical_ratio: numOrNaN(s.avg_vertical_ratio), avg_gct_balance: numOrNaN(s.avg_stance_time_balance),
+        },
+      }),
     }));
   }
   return out;

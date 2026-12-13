@@ -491,7 +491,7 @@ describe('sync', () => {
     const { u, app, prov } = await setup(acts, dailies);
 
     const r1 = await request(app).post('/api/garmin/sync').set(auth(u)).expect(200);
-    assert.deepEqual(r1.body.results[0], { kind: 'personal', inserted: 2, duplicates: 0, skipped: 2, dailies: 1 });
+    assert.deepEqual(r1.body.results[0], { kind: 'personal', inserted: 2, upgraded: 0, duplicates: 0, skipped: 2, dailies: 1 });
     assert.ok(prov.calls.length >= 5, 'a 30-day first sync is chunked by maxRangeDays');
 
     const r2 = await request(app).post('/api/garmin/sync').set(auth(u)).expect(200);

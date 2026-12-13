@@ -27,7 +27,7 @@ function createSync({ db, store, now = () => Date.now(), logger = console }) {
     if (!claimed) return { kind: provider.kind, busy: true, error: 'BUSY', message: 'A sync is already running' };
     const claimedAt = claimed.sync_started_at;
     conn = claimed;
-    const total = { kind: provider.kind, inserted: 0, duplicates: 0, skipped: 0, dailies: 0 };
+    const total = { kind: provider.kind, inserted: 0, upgraded: 0, duplicates: 0, skipped: 0, dailies: 0 };
     try {
       const end = to || new Date(now());
       const start = from || (conn.last_sync_at
@@ -36,7 +36,7 @@ function createSync({ db, store, now = () => Date.now(), logger = console }) {
       for (const range of chunkRange(start, end, provider.maxRangeDays || 1)) {
         const acts = await provider.fetchActivities(conn, range);
         const r = await ingestActivities(db, conn.user_id, Array.isArray(acts) ? acts : []);
-        total.inserted += r.inserted; total.duplicates += r.duplicates; total.skipped += r.skipped;
+        total.inserted += r.inserted; total.upgraded += r.upgraded; total.duplicates += r.duplicates; total.skipped += r.skipped;
         const days = await provider.fetchDailies(conn, range);
         if (Array.isArray(days) && days.length) total.dailies += await store.saveDailies(conn.user_id, provider.kind, days);
         // Providers may refresh the access token mid-sync; re-read so the next chunk reuses it.
