@@ -232,7 +232,7 @@ function registerGarmin(app, deps) {
       failed_files: perFile.filter((f) => f.error).length,
       found: found.length,
       truncated,
-      inserted: r.inserted, duplicates: r.duplicates, skipped: r.skipped,
+      inserted: r.inserted, upgraded: r.upgraded, duplicates: r.duplicates, skipped: r.skipped,
       distance_m: r.distance_m, ids: r.ids,
       results: perFile,
     };

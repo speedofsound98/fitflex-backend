@@ -93,6 +93,10 @@ function shapeActivity(a, { full = false } = {}) {
     source: a.source,
     geometry: full ? a.geometry : thin(a.geometry),
     created_at: a.created_at,
+    // Lists carry only the summary (cheap, from a JSONB path); the run page gets laps and streams too.
+    summary: (full ? a.details?.summary : a.summary) ?? null,
+    format: (full ? a.details?.format : a.format) ?? null,
+    ...(full ? { details: a.details ?? null, data_score: a.data_score ?? 0 } : {}),
   };
 }
 
@@ -149,6 +153,11 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
     .then(() => query(`ALTER TABLE run_activities ADD CONSTRAINT run_activities_source_check
                          CHECK (source IN ('manual','gpx','route','garmin'))`))
     .then(() => query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_run_activities_external ON run_activities(user_id, external_id)`))
+    // Rich imported data (summary, laps, chart streams; see garmin/details.js), how much data this copy
+    // has (decides which duplicate is kept), and whether the member named the run themselves.
+    .then(() => query(`ALTER TABLE run_activities ADD COLUMN IF NOT EXISTS details JSONB`))
+    .then(() => query(`ALTER TABLE run_activities ADD COLUMN IF NOT EXISTS data_score SMALLINT NOT NULL DEFAULT 0`))
+    .then(() => query(`ALTER TABLE run_activities ADD COLUMN IF NOT EXISTS title_custom BOOLEAN NOT NULL DEFAULT FALSE`))
     .catch(e => console.error('[running] table init error:', e.message));
 
   // Members only — studios have no runs. Runs after requireAuth.
@@ -293,7 +302,9 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
     if (Number.isNaN(beforeId)) return res.status(400).json({ error: 'Invalid cursor' });
     try {
       const r = await query(
-        `SELECT a.*, rt.name AS route_name
+        `SELECT a.id, a.route_id, a.title, a.started_at, a.distance_m, a.duration_s, a.elevation_gain_m, a.notes,
+                a.source, a.geometry, a.created_at, a.details->'summary' AS summary, a.details->>'format' AS format,
+                rt.name AS route_name
            FROM run_activities a LEFT JOIN run_routes rt ON rt.id = a.route_id
           WHERE a.user_id=$1
             AND ($2::timestamptz IS NULL
@@ -381,6 +392,8 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
 
     if (has('title')) {
       out.title = cleanText(body.title, 120);
+      // A title the member typed survives a later import of a richer copy of the same run.
+      out.title_custom = !!out.title;
       if (!out.title && !partial) out.title = defaultTitle(out.started_at, body.tz);
       if (!out.title) return { error: 'A title is required' };
     }
@@ -405,7 +418,7 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
     return `${part} Run`;
   }
 
-  const ACT_COLS = ['route_id', 'title', 'started_at', 'distance_m', 'duration_s', 'elevation_gain_m', 'notes', 'source', 'geometry'];
+  const ACT_COLS = ['route_id', 'title', 'title_custom', 'started_at', 'distance_m', 'duration_s', 'elevation_gain_m', 'notes', 'source', 'geometry'];
 
   app.post('/api/running/activities', guard, writeLimiter, async (req, res) => {
     try {
