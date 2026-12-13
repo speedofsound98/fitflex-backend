@@ -47,7 +47,7 @@ function loadKeyring(env = process.env) {
   return { current: curVer, keys };
 }
 
-function createCipher(keyring) {
+function makeCipher(keyring) {
   function encrypt(plaintext, aad) {
     if (!keyring) throw new CryptoUnavailable();
     const key = keyring.keys.get(keyring.current);
@@ -291,6 +291,6 @@ function createStore({ query, cipher }) {
 }
 
 module.exports = {
-  PROVIDERS, SCHEMA, RUNNING_MIGRATION, loadKeyring, createCipher, createStore, aadFor,
+  PROVIDERS, SCHEMA, RUNNING_MIGRATION, loadKeyring, makeCipher, createStore, aadFor,
   CryptoUnavailable, DecryptError,
 };

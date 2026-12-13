@@ -24,7 +24,7 @@ const multer = require('multer');
 const path = require('path');
 const { rateLimit } = require('express-rate-limit');
 
-const { loadKeyring, createCipher, createStore, CryptoUnavailable, DecryptError } = require('./store');
+const { loadKeyring, makeCipher, createStore, CryptoUnavailable, DecryptError } = require('./store');
 const { createParser, walkZip, FileError } = require('./fit');
 const { validTz } = require('../running')._test;
 const { ingestActivities } = require('./ingest');
@@ -84,7 +84,7 @@ function registerGarmin(app, deps) {
   const businessOn = flag(env.GARMIN_BUSINESS_ENABLED);
   const allowList = idList(env.GARMIN_PERSONAL_ALLOWED_USER_IDS);
   const keyring = loadKeyring(env);
-  const cipher = createCipher(keyring);
+  const cipher = makeCipher(keyring);
   const anyOn = personalOn || businessOn;
   if (anyOn && !keyring) logger.error('[garmin] GARMIN_ENC_KEY is missing or invalid — Garmin routes are disabled (503)');
 

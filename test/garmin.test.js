@@ -143,7 +143,7 @@ async function runs(uid) {
 
 describe('store encryption', () => {
   const keyring = store.loadKeyring({ GARMIN_ENC_KEY: ENC_KEY });
-  const c = store.createCipher(keyring);
+  const c = store.makeCipher(keyring);
 
   test('round-trips, with a fresh IV each time', () => {
     const a = c.encrypt(API_KEY, '1:personal:secret');
@@ -175,7 +175,7 @@ describe('store encryption', () => {
     assert.throws(() => c.decrypt(wrong, 'aad'), /unknown key version/);
 
     const newKey = crypto.randomBytes(32).toString('base64');
-    const rotated = store.createCipher(store.loadKeyring({
+    const rotated = store.makeCipher(store.loadKeyring({
       GARMIN_ENC_KEY: newKey, GARMIN_ENC_KEY_VERSION: '2', GARMIN_ENC_KEY_PREV: ENC_KEY, GARMIN_ENC_KEY_PREV_VERSION: '1',
     }));
     assert.equal(rotated.decrypt(blob, 'aad'), API_KEY);
@@ -185,7 +185,7 @@ describe('store encryption', () => {
   test('a missing or malformed key turns encryption off', () => {
     assert.equal(store.loadKeyring({}), null);
     assert.equal(store.loadKeyring({ GARMIN_ENC_KEY: Buffer.alloc(16).toString('base64') }), null);
-    assert.throws(() => store.createCipher(null).encrypt('x', 'a'), store.CryptoUnavailable);
+    assert.throws(() => store.makeCipher(null).encrypt('x', 'a'), store.CryptoUnavailable);
   });
 });
 
@@ -313,7 +313,7 @@ describe('personal provider: connect', () => {
 // ======================= personal tokens / errors =======================
 
 describe('personal provider: tokens', () => {
-  const cipher = store.createCipher(store.loadKeyring({ GARMIN_ENC_KEY: ENC_KEY }));
+  const cipher = store.makeCipher(store.loadKeyring({ GARMIN_ENC_KEY: ENC_KEY }));
 
   async function connected(u, { accessExpiresAt = new Date(Date.now() + 3600e3), secretExpiresAt = null } = {}) {
     const s = store.createStore({ query, cipher });
@@ -467,7 +467,7 @@ describe('sync', () => {
     const u = await makeUser();
     const prov = fakeProvider(activities, dailies);
     const { app, internals } = makeApp({ env: personalEnv(u), providers: { personal: prov } });
-    const cipher = store.createCipher(store.loadKeyring({ GARMIN_ENC_KEY: ENC_KEY }));
+    const cipher = store.makeCipher(store.loadKeyring({ GARMIN_ENC_KEY: ENC_KEY }));
     await store.createStore({ query, cipher }).saveConnection(u, 'personal', { secret: API_KEY });
     return { u, app, prov, internals };
   }
@@ -569,7 +569,7 @@ describe('sync', () => {
 
   test('a claim older than 10 minutes is taken over; releasing never clears a newer claim', async () => {
     const { u } = await setup([]);
-    const s = store.createStore({ query, cipher: store.createCipher(store.loadKeyring({ GARMIN_ENC_KEY: ENC_KEY })) });
+    const s = store.createStore({ query, cipher: store.makeCipher(store.loadKeyring({ GARMIN_ENC_KEY: ENC_KEY })) });
     const a = await s.claimSync(u, 'personal');
     assert.ok(a);
     assert.equal(await s.claimSync(u, 'personal'), null);
@@ -604,7 +604,7 @@ describe('sync', () => {
   test('daily cron job syncs only allow-listed connections', async () => {
     const { u, internals, prov } = await setup([garminRun(1)]);
     const stranger = await makeUser();
-    const cipher = store.createCipher(store.loadKeyring({ GARMIN_ENC_KEY: ENC_KEY }));
+    const cipher = store.makeCipher(store.loadKeyring({ GARMIN_ENC_KEY: ENC_KEY }));
     await store.createStore({ query, cipher }).saveConnection(stranger, 'personal', { secret: API_KEY });
     await internals.runDaily();
     assert.equal((await runs(u)).length, 1);

@@ -163,7 +163,6 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
     standardHeaders: true, legacyHeaders: false, validate: { keyGeneratorIpFallback: false },
     message: { error: 'Too many changes. Try again in a minute.' },
   });
-  const write = [...guard, writeLimiter];
 
   const idParam = (req) => {
     const n = Number(req.params.id);
@@ -224,7 +223,7 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
     return { value: out };
   }
 
-  app.post('/api/running/routes', write, async (req, res) => {
+  app.post('/api/running/routes', guard, writeLimiter, async (req, res) => {
     const { value, error } = readRouteBody(req.body || {}, false);
     if (error) return res.status(400).json({ error });
     try {
@@ -240,7 +239,7 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
     }
   });
 
-  app.patch('/api/running/routes/:id', write, async (req, res) => {
+  app.patch('/api/running/routes/:id', guard, writeLimiter, async (req, res) => {
     const id = idParam(req);
     if (!id) return res.status(404).json({ error: 'Route not found' });
     const { value, error } = readRouteBody(req.body || {}, true);
@@ -266,7 +265,7 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
     }
   });
 
-  app.delete('/api/running/routes/:id', write, async (req, res) => {
+  app.delete('/api/running/routes/:id', guard, writeLimiter, async (req, res) => {
     const id = idParam(req);
     if (!id) return res.status(404).json({ error: 'Route not found' });
     try {
@@ -406,7 +405,7 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
 
   const ACT_COLS = ['route_id', 'title', 'started_at', 'distance_m', 'duration_s', 'elevation_gain_m', 'notes', 'source', 'geometry'];
 
-  app.post('/api/running/activities', write, async (req, res) => {
+  app.post('/api/running/activities', guard, writeLimiter, async (req, res) => {
     try {
       const { value, error } = await readActivityBody(req.body || {}, req.user.id, false);
       if (error) return res.status(400).json({ error });
@@ -423,7 +422,7 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
     }
   });
 
-  app.patch('/api/running/activities/:id', write, async (req, res) => {
+  app.patch('/api/running/activities/:id', guard, writeLimiter, async (req, res) => {
     const id = idParam(req);
     if (!id) return res.status(404).json({ error: 'Run not found' });
     try {
@@ -448,7 +447,7 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
     }
   });
 
-  app.delete('/api/running/activities/:id', write, async (req, res) => {
+  app.delete('/api/running/activities/:id', guard, writeLimiter, async (req, res) => {
     const id = idParam(req);
     if (!id) return res.status(404).json({ error: 'Run not found' });
     try {
@@ -471,7 +470,7 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
     try { res.json({ prefs: await getPrefs(req.user.id) }); } catch { res.status(500).json({ error: 'Server error' }); }
   });
 
-  app.patch('/api/running/prefs', write, async (req, res) => {
+  app.patch('/api/running/prefs', guard, writeLimiter, async (req, res) => {
     const body = req.body || {};
     const next = {};
     if (body.unit !== undefined) {
