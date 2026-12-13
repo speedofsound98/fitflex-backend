@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2">
+  <Activities>
+    <Activity Sport="Running">
+      <Id>2026-11-04T07:00:00.000Z</Id>
+      <Lap StartTime="2026-11-04T07:00:00.000Z">
+        <TotalTimeSeconds>1500</TotalTimeSeconds>
+        <DistanceMeters>4000</DistanceMeters>
+        <Track>
+          <Trackpoint><Time>2026-11-04T07:00:00.000Z</Time><Position><LatitudeDegrees>32.0800000</LatitudeDegrees><LongitudeDegrees>34.78</LongitudeDegrees></Position><AltitudeMeters>10</AltitudeMeters></Trackpoint>
+          <Trackpoint><Time>2026-11-04T07:01:15.000Z</Time><Position><LatitudeDegrees>32.0813500</LatitudeDegrees><LongitudeDegrees>34.78</LongitudeDegrees></Position><AltitudeMeters>13</AltitudeMeters></Trackpoint>
+          <Trackpoint><Time>2026-11-04T07:02:30.000Z</Time><Position><LatitudeDegrees>32.0827000</LatitudeDegrees><LongitudeDegrees>34.78</LongitudeDegrees></Position><AltitudeMeters>16</AltitudeMeters></Trackpoint>
+          <Trackpoint><Time>2026-11-04T07:03:45.000Z</Time><Position><LatitudeDegrees>32.0840500</LatitudeDegrees><LongitudeDegrees>34.78</LongitudeDegrees></Position><AltitudeMeters>19</AltitudeMeters></Trackpoint>
+          <Trackpoint><Time>2026-11-04T07:05:00.000Z</Time><Position><LatitudeDegrees>32.0854000</LatitudeDegrees><LongitudeDegrees>34.78</LongitudeDegrees></Position><AltitudeMeters>22</AltitudeMeters></Trackpoint>
+          <Trackpoint><Time>2026-11-04T07:06:15.000Z</Time><Position><LatitudeDegrees>32.0867500</LatitudeDegrees><LongitudeDegrees>34.78</LongitudeDegrees></Position><AltitudeMeters>10</AltitudeMeters></Trackpoint>
+          <Trackpoint><Time>2026-11-04T07:07:30.000Z</Time><Position><LatitudeDegrees>32.0881000</LatitudeDegrees><LongitudeDegrees>34.78</LongitudeDegrees></Position><AltitudeMeters>13</AltitudeMeters></Trackpoint>
+          <Trackpoint><Time>2026-11-04T07:08:45.000Z</Time><Position><LatitudeDegrees>32.0894500</LatitudeDegrees><LongitudeDegrees>34.78</LongitudeDegrees></Position><AltitudeMeters>16</AltitudeMeters></Trackpoint>
+          <Trackpoint><Time>2026-11-04T07:10:00.000Z</Time><Position><LatitudeDegrees>32.0908000</LatitudeDegrees><LongitudeDegrees>34.78</LongitudeDegrees></Position><AltitudeMeters>19</AltitudeMeters></Trackpoint>
+          <Trackpoint><Time>2026-11-04T07:11:15.000Z</Time><Position><LatitudeDegrees>32.0921500</LatitudeDegrees><LongitudeDegrees>34.78</LongitudeDegrees></Position><AltitudeMeters>22</AltitudeMeters></Trackpoint>
+          <Trackpoint><Time>2026-11-04T07:12:30.000Z</Time><Position><LatitudeDegrees>32.0935000</LatitudeDegrees><LongitudeDegrees>34.78</LongitudeDegrees></Position><AltitudeMeters>10</AltitudeMeters></Trackpoint>
+          <Trackpoint><Time>2026-11-04T07:13:45.000Z</Time><Position><LatitudeDegrees>32.0948500</LatitudeDegrees><LongitudeDegrees>34.78</LongitudeDegrees></Position><AltitudeMeters>13</AltitudeMeters></Trackpoint>
+          <Trackpoint><Time>2026-11-04T07:15:00.000Z</Time><Position><LatitudeDegrees>32.0962000</LatitudeDegrees><LongitudeDegrees>34.78</LongitudeDegrees></Position><AltitudeMeters>16</AltitudeMeters></Trackpoint>
+          <Trackpoint><Time>2026-11-04T07:16:15.000Z</Time><Position><LatitudeDegrees>32.0975500</LatitudeDegrees><LongitudeDegrees>34.78</LongitudeDegrees></Position><AltitudeMeters>19</AltitudeMeters></Trackpoint>
+          <Trackpoint><Time>2026-11-04T07:17:30.000Z</Time><Position><LatitudeDegrees>32.0989000</LatitudeDegrees><LongitudeDegrees>34.78</LongitudeDegrees></Position><AltitudeMeters>22</AltitudeMeters></Trackpoint>
+          <Trackpoint><Time>2026-11-04T07:18:45.000Z</Time><Position><LatitudeDegrees>32.1002500</LatitudeDegrees><LongitudeDegrees>34.78</LongitudeDegrees></Position><AltitudeMeters>10</AltitudeMeters></Trackpoint>
+          <Trackpoint><Time>2026-11-04T07:20:00.000Z</Time><Position><LatitudeDegrees>32.1016000</LatitudeDegrees><LongitudeDegrees>34.78</LongitudeDegrees></Position><AltitudeMeters>13</AltitudeMeters></Trackpoint>
+          <Trackpoint><Time>2026-11-04T07:21:15.000Z</Time><Position><LatitudeDegrees>32.1029500</LatitudeDegrees><LongitudeDegrees>34.78</LongitudeDegrees></Position><AltitudeMeters>16</AltitudeMeters></Trackpoint>
+          <Trackpoint><Time>2026-11-04T07:22:30.000Z</Time><Position><LatitudeDegrees>32.1043000</LatitudeDegrees><LongitudeDegrees>34.78</LongitudeDegrees></Position><AltitudeMeters>19</AltitudeMeters></Trackpoint>
+          <Trackpoint><Time>2026-11-04T07:23:45.000Z</Time><Position><LatitudeDegrees>32.1056500</LatitudeDegrees><LongitudeDegrees>34.78</LongitudeDegrees></Position><AltitudeMeters>22</AltitudeMeters></Trackpoint>
+          <Trackpoint><Time>2026-11-04T07:25:00.000Z</Time><Position><LatitudeDegrees>32.1070000</LatitudeDegrees><LongitudeDegrees>34.78</LongitudeDegrees></Position><AltitudeMeters>10</AltitudeMeters></Trackpoint>
+        </Track>
+      </Lap>
+    </Activity>
+  </Activities>
+</TrainingCenterDatabase>
