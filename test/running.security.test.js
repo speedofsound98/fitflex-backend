@@ -23,6 +23,7 @@ const { Client } = require('pg');
 const jwt = require('jsonwebtoken');
 const request = require('supertest');
 
+let runningReadyRef;
 let app, pool, _test;
 
 before(async () => {
@@ -41,6 +42,7 @@ before(async () => {
   console.error = () => {};
   let schemaReady, runningReady;
   ({ app, pool, schemaReady, runningReady } = require('../server'));
+  runningReadyRef = runningReady;
   ({ _test } = require('../running'));
   await schemaReady;
   await runningReady;
@@ -52,6 +54,7 @@ after(async () => { await pool?.end(); });
 
 beforeEach(async () => {
   await pool.query('TRUNCATE run_activities, run_routes, users, studios RESTART IDENTITY CASCADE');
+  runningReadyRef?.resetRateLimits?.();
 });
 
 const tokenFor = (id, role) => jwt.sign({ id, role, email: `${role}${id}@test.dev` }, process.env.JWT_SECRET);
@@ -237,7 +240,6 @@ test('mass assignment: user_id, id, created_at, source and distance in a PATCH a
 });
 
 test('mass assignment: a client can\'t label a manual run as source "gpx"',
-  { todo: 'BUG: running.js:357 (readActivityBody) trusts body.source === "gpx", so any client can mark a hand-typed run as a GPS track' },
   async () => {
     const a = await makeUser();
     const run = await makeRun(a, { source: 'gpx' });
@@ -298,7 +300,7 @@ test('garbage numbers in run bodies give 400, never 500', async () => {
       assert.notEqual(res.status, 500, `${field}=${JSON.stringify(v)}`);
       // null elevation is a legitimate "unknown" (NaN/Infinity arrive as null in JSON); everything else is a 400
       if (field === 'elevation_gain_m' && JSON.stringify(v ?? null) === 'null') continue;
-      // Values Number() coerces to a valid number ([], [5000], true) are covered by the todo test below
+      // [], [5000] and true are asserted separately in the next test
       if ((Array.isArray(v) && v.length <= 1) || v === true) continue;
       assert.equal(res.status, 400, `${field}=${JSON.stringify(v)} → ${res.status}`);
     }
@@ -306,7 +308,6 @@ test('garbage numbers in run bodies give 400, never 500', async () => {
 });
 
 test('one-element arrays and booleans are rejected where numbers belong',
-  { todo: 'BUG: running.js:29-33 intIn() uses Number(v), so [5000] → 5000 and true → 1 pass validation (also running.js:451, PATCH /prefs weekly_goal_km)' },
   async () => {
     const a = await makeUser();
     for (const body of [{ ...RUN, distance_m: [5000] }, { ...RUN, duration_s: true }, { ...RUN, elevation_gain_m: [10] },
@@ -320,7 +321,7 @@ test('garbage coordinates and waypoint lists give 400, never 500', async () => {
   const a = await makeUser();
   const bad = [
     null, 'string', 42, {}, [], [LINE[0]], [null, null],
-    // [[NaN, 0], …] arrives as [[null, 0], …]: covered by the Null Island todo test below
+    // [[NaN, 0], …] arrives as [[null, 0], …]: asserted in the Null Island test below
     [['1e400', 0], [0, 0]], [[0, 181], [0, 0]], [[-91, 0], [0, 0]],
     [[0], [0, 0]], [{ lat: 0, lng: 0 }, { lat: 1, lng: 1 }], [['0x10', 0], [0, 0]].map(p => p.join()),
   ];
@@ -336,7 +337,6 @@ test('garbage coordinates and waypoint lists give 400, never 500', async () => {
 });
 
 test('null, empty and boolean coordinates are rejected, not turned into 0,0',
-  { todo: 'BUG: running.js:20 (parseLatLngs) uses Number(), so null/""/false → 0 and true → 1: a [[null,null],…] route starts at Null Island (0,0)' },
   async () => {
     const a = await makeUser();
     for (const first of [[null, null], ['', ''], [false, false], [true, true]]) {
@@ -419,7 +419,6 @@ test('SQL injection probes in tz, before, before_id, weeks and limit never 500, 
 });
 
 test('a cursor date JS accepts but Postgres can\'t store gives 400, not 500',
-  { todo: 'BUG: running.js:257-258 (GET /activities cursor) only checks isNaN, so before=-271821-04-20 (valid JS, out of Postgres range) reaches the query and returns 500' },
   async () => {
     const a = await makeUser();
     // Valid JS dates outside Postgres' timestamptz range (4713 BC .. 294276 AD)
@@ -563,7 +562,6 @@ test('unit: validTz accepts IANA names and rejects junk', () => {
 // ======================= rate limits (keep last: they exhaust the limiter) =======================
 
 test('POST /api/running/* is rate-limited to 60/min',
-  { todo: 'BUG: no express-rate-limit on /api/running/* (Security requirement 8); server.js:3317 / running.js:198,376 have no limiter' },
   async () => {
     const a = await makeUser();
     let limited = false;

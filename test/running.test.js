@@ -21,6 +21,7 @@ const { Client } = require('pg');
 const jwt = require('jsonwebtoken');
 const request = require('supertest');
 
+let runningReadyRef;
 let app, pool;
 
 before(async () => {
@@ -39,6 +40,7 @@ before(async () => {
   console.error = () => {};
   let schemaReady, runningReady;
   ({ app, pool, schemaReady, runningReady } = require('../server'));
+  runningReadyRef = runningReady;
   await schemaReady;
   await runningReady;
   await new Promise(r => setTimeout(r, 300));
@@ -49,6 +51,7 @@ after(async () => { await pool?.end(); });
 
 beforeEach(async () => {
   await pool.query('TRUNCATE run_activities, run_routes, users, studios RESTART IDENTITY CASCADE');
+  runningReadyRef?.resetRateLimits?.();
 });
 
 const tokenFor = (id, role) => jwt.sign({ id, role, email: `${role}${id}@test.dev` }, process.env.JWT_SECRET);

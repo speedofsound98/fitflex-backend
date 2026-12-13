@@ -8,6 +8,20 @@ const MAX_GEOMETRY = 10000;
 const THUMB_POINTS = 60;
 const DAY_MS = 864e5;
 const DEFAULT_PREFS = { unit: 'km', weekly_goal_km: null };
+const { rateLimit, MemoryStore } = require('express-rate-limit');
+
+// Strict number parsing: real JSON numbers, or plain numeric strings (query params).
+// Number() alone would accept [5000], true, null and "" (→ 0); those are NaN here.
+// A flat character class (no nested quantifiers); Number() then rejects malformed ones like "1-2".
+const NUMERIC_CHARS = /^[0-9eE+.-]+$/;
+function strictNum(v) {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : NaN;
+  if (typeof v !== 'string') return NaN;
+  const t = v.trim();
+  if (!t || t.length > 32 || !NUMERIC_CHARS.test(t)) return NaN;
+  const n = Number(t);
+  return Number.isFinite(n) ? n : NaN;
+}
 
 // ---------- validation helpers ----------
 
@@ -17,7 +31,7 @@ function parseLatLngs(v, { min = 2, max = MAX_GEOMETRY } = {}) {
   const out = [];
   for (const p of v) {
     if (!Array.isArray(p) || p.length < 2) return null;
-    const lat = Number(p[0]), lng = Number(p[1]);
+    const lat = strictNum(p[0]), lng = strictNum(p[1]);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
     if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
     out.push([Math.round(lat * 1e6) / 1e6, Math.round(lng * 1e6) / 1e6]);
@@ -27,8 +41,8 @@ function parseLatLngs(v, { min = 2, max = MAX_GEOMETRY } = {}) {
 
 // Integer in [min,max], or undefined when absent, or NaN when invalid.
 function intIn(v, min, max) {
-  if (v === undefined || v === null || v === '') return undefined;
-  const n = Math.round(Number(v));
+  if (v === undefined || v === null) return undefined;
+  const n = Math.round(strictNum(v));
   return Number.isFinite(n) && n >= min && n <= max ? n : NaN;
 }
 
@@ -135,6 +149,15 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
     next();
   }
   const guard = [requireAuth, requireMember];
+  // Writes are rate-limited per member (Security requirement 8). Reads stay unlimited.
+  const limiterStore = new MemoryStore();
+  const writeLimiter = rateLimit({
+    store: limiterStore,
+    windowMs: 60 * 1000, limit: 60, keyGenerator: (req) => `run:${req.user.id}`,
+    standardHeaders: true, legacyHeaders: false, validate: { keyGeneratorIpFallback: false },
+    message: { error: 'Too many changes. Try again in a minute.' },
+  });
+  const write = [...guard, writeLimiter];
 
   const idParam = (req) => {
     const n = Number(req.params.id);
@@ -195,7 +218,7 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
     return { value: out };
   }
 
-  app.post('/api/running/routes', guard, async (req, res) => {
+  app.post('/api/running/routes', write, async (req, res) => {
     const { value, error } = readRouteBody(req.body || {}, false);
     if (error) return res.status(400).json({ error });
     try {
@@ -211,7 +234,7 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
     }
   });
 
-  app.patch('/api/running/routes/:id', guard, async (req, res) => {
+  app.patch('/api/running/routes/:id', write, async (req, res) => {
     const id = idParam(req);
     if (!id) return res.status(404).json({ error: 'Route not found' });
     const { value, error } = readRouteBody(req.body || {}, true);
@@ -237,7 +260,7 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
     }
   });
 
-  app.delete('/api/running/routes/:id', guard, async (req, res) => {
+  app.delete('/api/running/routes/:id', write, async (req, res) => {
     const id = idParam(req);
     if (!id) return res.status(404).json({ error: 'Route not found' });
     try {
@@ -255,7 +278,10 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
     const limit = intIn(req.query.limit, 1, 50) || 20;
     // Keyset cursor: (started_at, id) of the last row seen, so equal timestamps don't skip rows.
     const before = req.query.before ? new Date(req.query.before) : null;
-    if (before && Number.isNaN(before.getTime())) return res.status(400).json({ error: 'Invalid cursor' });
+    // Valid JS dates can still be outside Postgres' timestamptz range (e.g. year -271821).
+    if (before && (Number.isNaN(before.getTime()) || before.getUTCFullYear() < 1900 || before.getUTCFullYear() > 9999)) {
+      return res.status(400).json({ error: 'Invalid cursor' });
+    }
     const beforeId = intIn(req.query.before_id, 1, 2 ** 31 - 1);
     if (Number.isNaN(beforeId)) return res.status(400).json({ error: 'Invalid cursor' });
     try {
@@ -354,7 +380,8 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
     if (body.notes !== undefined) out.notes = cleanText(body.notes, 2000) || null;
 
     if (!partial) {
-      out.source = body.source === 'gpx' ? 'gpx' : out.route_id ? 'route' : 'manual';
+      // Server-decided: 'gpx'/'garmin' are only set by the import and sync code paths, never by a client.
+      out.source = out.route_id ? 'route' : 'manual';
       if (!out.geometry && out._route) out.geometry = out._route.geometry;
     }
     delete out._route;
@@ -373,7 +400,7 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
 
   const ACT_COLS = ['route_id', 'title', 'started_at', 'distance_m', 'duration_s', 'elevation_gain_m', 'notes', 'source', 'geometry'];
 
-  app.post('/api/running/activities', guard, async (req, res) => {
+  app.post('/api/running/activities', write, async (req, res) => {
     try {
       const { value, error } = await readActivityBody(req.body || {}, req.user.id, false);
       if (error) return res.status(400).json({ error });
@@ -390,7 +417,7 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
     }
   });
 
-  app.patch('/api/running/activities/:id', guard, async (req, res) => {
+  app.patch('/api/running/activities/:id', write, async (req, res) => {
     const id = idParam(req);
     if (!id) return res.status(404).json({ error: 'Run not found' });
     try {
@@ -415,7 +442,7 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
     }
   });
 
-  app.delete('/api/running/activities/:id', guard, async (req, res) => {
+  app.delete('/api/running/activities/:id', write, async (req, res) => {
     const id = idParam(req);
     if (!id) return res.status(404).json({ error: 'Run not found' });
     try {
@@ -438,7 +465,7 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
     try { res.json({ prefs: await getPrefs(req.user.id) }); } catch { res.status(500).json({ error: 'Server error' }); }
   });
 
-  app.patch('/api/running/prefs', guard, async (req, res) => {
+  app.patch('/api/running/prefs', write, async (req, res) => {
     const body = req.body || {};
     const next = {};
     if (body.unit !== undefined) {
@@ -448,7 +475,7 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
     if (body.weekly_goal_km !== undefined) {
       if (body.weekly_goal_km === null) next.weekly_goal_km = null;
       else {
-        const g = Number(body.weekly_goal_km);
+        const g = strictNum(body.weekly_goal_km);
         if (!Number.isFinite(g) || g <= 0 || g > 1000) return res.status(400).json({ error: 'Weekly goal must be 0–1000 km' });
         next.weekly_goal_km = Math.round(g * 10) / 10;
       }
@@ -545,6 +572,8 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
     }
   });
 
+  // Tests reset user ids between cases, so they reset the per-user write counters too.
+  ready.resetRateLimits = () => limiterStore.resetAll();
   return ready;
 }
 
