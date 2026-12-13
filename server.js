@@ -20,6 +20,8 @@ const fs = require('fs');
 const cloudinary = require('cloudinary').v2;
 const sanitizeHtml = require('sanitize-html');
 const helmet = require('helmet');
+const { registerRunning } = require('./running');
+const { registerGarmin } = require('./garmin');
 
 // Escape user-controlled text before putting it into email HTML. Without this,
 // a studio/user name or message could inject links/markup into emails that
@@ -108,7 +110,14 @@ const CREDIT_PACKS = [
 // The Stripe webhook must receive the raw, unparsed body to verify its
 // signature, so skip JSON parsing for that one route.
 const jsonParser = express.json();
-app.use((req, res, next) => (req.path === '/api/payments/webhook' ? next() : jsonParser(req, res, next)));
+// Running routes/tracks carry long polylines; give them a bigger body limit.
+const bigJsonParser = express.json({ limit: '1mb' });
+const RAW_BODY_PATHS = new Set(['/api/payments/webhook', '/api/garmin/business/webhook']);
+app.use((req, res, next) => {
+  // Webhooks verify a signature over the raw body, so they skip the JSON parser.
+  if (RAW_BODY_PATHS.has(req.path)) return next();
+  return (req.path.startsWith('/api/running/') ? bigJsonParser : jsonParser)(req, res, next);
+});
 app.use(cookieParser());
 
 // ---- File uploads ----
@@ -2479,13 +2488,18 @@ app.get('/api/users/:userId/groups', requireAuth, async (req, res) => {
 app.post('/api/users/:id/follow', requireUser, async (req, res) => {
   const followingId = Number(req.params.id);
   const followerId = req.user.id;
+  if (!Number.isInteger(followingId) || followingId < 1 || followingId > 2147483647) return res.status(400).json({ error: 'Invalid user id' });
   if (followerId === followingId) return res.status(400).json({ error: 'Cannot follow yourself' });
   try {
-    await query(
-      'INSERT INTO user_follows (follower_id, following_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
+    const ins = await query(
+      `INSERT INTO user_follows (follower_id, following_id)
+       SELECT $1, id FROM users WHERE id=$2
+       ON CONFLICT DO NOTHING RETURNING id`,
       [followerId, followingId]
     );
-    if (!Number.isInteger(followingId)) return res.status(400).json({ error: 'Invalid user id' });
+    const exists = ins.rows.length || (await query('SELECT 1 FROM users WHERE id=$1', [followingId])).rows.length;
+    if (!exists) return res.status(404).json({ error: 'User not found' });
+    if (!ins.rows.length) return res.json({ ok: true }); // already following: no second notification
     const follower = await query('SELECT name FROM users WHERE id=$1', [followerId]);
     await createNotification({
       recipientType: 'user', recipientId: followingId,
@@ -2500,6 +2514,7 @@ app.post('/api/users/:id/follow', requireUser, async (req, res) => {
 app.delete('/api/users/:id/follow', requireUser, async (req, res) => {
   const followingId = Number(req.params.id);
   const followerId = req.user.id;
+  if (!Number.isInteger(followingId) || followingId < 1 || followingId > 2147483647) return res.status(400).json({ error: 'Invalid user id' });
   try {
     await query('DELETE FROM user_follows WHERE follower_id=$1 AND following_id=$2', [followerId, followingId]);
     res.json({ ok: true });
@@ -3307,9 +3322,18 @@ app.post('/api/workout-plan/export', requireAuth, async (req, res) => {
   }
 });
 
+// ---- Running (routes, runs, weekly mileage) — see running.js ----
+const runningReady = registerRunning(app, { query, requireAuth, FORBIDDEN });
+// ---- Garmin (Personal API now, business program later) + FIT/GPX import — see garmin/ ----
+// Routes register synchronously; ingest only runs on requests, after both migrations have settled.
+const garminReady = Promise.all([
+  runningReady,
+  registerGarmin(app, { query, withTransaction, requireAuth, FORBIDDEN, startCron: require.main === module }),
+]);
+
 // ---- Start ----
 // Exported for tests; only listen when run directly (`node server.js`).
-module.exports = { app, pool, schemaReady, esc };
+module.exports = { app, pool, schemaReady, runningReady, garminReady, esc };
 if (require.main === module) app.listen(port, '0.0.0.0', () => {
   console.log(`FitFlex backend running on http://0.0.0.0:${port}`);
   console.log(resend

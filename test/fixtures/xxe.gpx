@@ -1,0 +1,6 @@
+<?xml version="1.0"?>
+<!DOCTYPE gpx [ <!ENTITY xxe SYSTEM "file:///etc/passwd"> ]>
+<gpx version="1.1"><trk><name>&xxe;</name><trkseg>
+<trkpt lat="32.08" lon="34.78"><time>2026-11-05T06:00:00Z</time></trkpt>
+<trkpt lat="32.09" lon="34.78"><time>2026-11-05T06:10:00Z</time></trkpt>
+</trkseg></trk></gpx>
