@@ -140,15 +140,29 @@ test('login → Bearer token works with no cookies at all (cross-site cookies bl
   assert.equal((await request(app).get('/api/running/stats').set('Origin', PROD_ORIGIN)).status, 401);
 });
 
-test('a stale cookie does not override a valid Bearer token',
-  { todo: 'BUG: server.js:339-343 requireAuth prefers the fitflex_token cookie over the Authorization header, so an expired/old cookie (browsers that do keep the cross-site cookie) gives 401 even with a valid Bearer token; try the Bearer token first, or fall back to it when the cookie fails' },
-  async () => {
-    const u = await makeUser();
-    const stale = jwt.sign({ id: u.id, role: 'user', exp: Math.floor(Date.now() / 1000) - 60 }, process.env.JWT_SECRET);
-    const res = await request(app).get('/api/running/stats')
-      .set('Cookie', `fitflex_token=${stale}`).set(bearer(u.id));
-    assert.equal(res.status, 200);
-  });
+test('a stale cookie does not override a valid Bearer token (the live-launch lockout)', async () => {
+  const u = await makeUser();
+  const stale = jwt.sign({ id: u.id, role: 'user', exp: Math.floor(Date.now() / 1000) - 60 }, process.env.JWT_SECRET);
+  const res = await request(app).get('/api/running/stats')
+    .set('Cookie', `fitflex_token=${stale}`).set(bearer(u.id));
+  assert.equal(res.status, 200);
+});
+
+test('auth still works cookie-only, still rejects forged/expired tokens, and the Bearer identity wins', async () => {
+  const [a, b] = [await makeUser(), await makeUser()];
+  const ok = (id) => jwt.sign({ id, role: 'user' }, process.env.JWT_SECRET);
+  const forged = jwt.sign({ id: a.id, role: 'user' }, 'not-the-secret');
+  const expired = jwt.sign({ id: a.id, role: 'user', exp: Math.floor(Date.now() / 1000) - 60 }, process.env.JWT_SECRET);
+  const get = () => request(app).get('/api/running/prefs');
+  assert.equal((await get().set('Cookie', `fitflex_token=${ok(a.id)}`)).status, 200);
+  assert.equal((await get()).status, 401);
+  assert.equal((await get().set('Authorization', `Bearer ${forged}`)).status, 401);
+  assert.equal((await get().set('Authorization', `Bearer ${expired}`).set('Cookie', `fitflex_token=${forged}`)).status, 401);
+  // both valid but different users: the Bearer one (current session) is who you are
+  const r = await request(app).get('/api/running/people').set('Authorization', `Bearer ${ok(b.id)}`).set('Cookie', `fitflex_token=${ok(a.id)}`);
+  assert.equal(r.status, 200);
+  assert.ok(r.body.people.every(p => p.id !== b.id)); // the list never includes yourself
+});
 
 // ======================= uploads =======================
 
