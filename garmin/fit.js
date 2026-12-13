@@ -141,12 +141,15 @@ function parseGpx(buf) {
     if (pts.length < 2) continue;
     // A GPX without a type is assumed to be a run: it was uploaded to the running importer.
     const type = typeof trk.type === 'string' ? trk.type : 'running';
-    const start = times.length ? new Date(Math.min(...times)) : dateOrNull(gpx.metadata?.time);
+    // A loop, not Math.min(...times): spreading >~120k args overflows the stack.
+    let tMin = Infinity, tMax = -Infinity;
+    for (const t of times) { if (t < tMin) tMin = t; if (t > tMax) tMax = t; }
+    const start = times.length ? new Date(tMin) : dateOrNull(gpx.metadata?.time);
     out.push(finish({
       sport: normalizeSport(/^\d+$/.test(type) ? 'running' : type),
       started_at: start,
       distance_m: trackLength(pts),
-      duration_s: times.length >= 2 ? (Math.max(...times) - Math.min(...times)) / 1000 : NaN,
+      duration_s: times.length >= 2 ? (tMax - tMin) / 1000 : NaN,
       elevation_gain_m: elevationGain(alts),
       pts,
       title: typeof trk.name === 'string' ? trk.name : null,
@@ -342,10 +345,12 @@ function readEntry(zf, entry, budget) {
 // Walks a zip (and zips nested one level inside it) and calls onFile(name, buf) for each
 // .fit/.gpx/.tcx entry, one at a time. Limits are checked from the central directory
 // before any entry is inflated, then enforced again on the actual bytes.
-async function walkZip(buf, onFile, budget = { bytes: 0, declared: 0 }, depth = 0) {
+async function walkZip(buf, onFile, budget = { bytes: 0, declared: 0, entries: 0 }, depth = 0) {
   const zf = await openZip(buf);
   try {
-    if (zf.entryCount > ZIP_MAX_ENTRIES) throw new FileError('ZIP_TOO_MANY', `A zip may hold at most ${ZIP_MAX_ENTRIES} files`);
+    // Counted across the outer zip AND every nested one, so nesting can't multiply the limit.
+    budget.entries = (budget.entries || 0) + zf.entryCount;
+    if (budget.entries > ZIP_MAX_ENTRIES) throw new FileError('ZIP_TOO_MANY', `A zip may hold at most ${ZIP_MAX_ENTRIES} files`);
     // Pass 1: read the central directory only and validate every name and declared size.
     const entries = await new Promise((resolve, reject) => {
       const list = [];

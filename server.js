@@ -3322,7 +3322,7 @@ const runningReady = registerRunning(app, { query, requireAuth, FORBIDDEN });
 // Routes register synchronously; ingest only runs on requests, after both migrations have settled.
 const garminReady = Promise.all([
   runningReady,
-  registerGarmin(app, { query, requireAuth, FORBIDDEN, startCron: require.main === module }),
+  registerGarmin(app, { query, withTransaction, requireAuth, FORBIDDEN, startCron: require.main === module }),
 ]);
 
 // ---- Start ----

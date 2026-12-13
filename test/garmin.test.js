@@ -34,6 +34,14 @@ const common = require('../garmin/providers/common');
 
 let pool;
 const query = (sql, params) => pool.query(sql, params);
+// One pooled connection per transaction, like server.js withTransaction().
+const withTransaction = async (fn) => {
+  const c = await pool.connect();
+  try { await c.query('BEGIN'); const r = await fn(c); await c.query('COMMIT'); return r; }
+  catch (e) { await c.query('ROLLBACK').catch(() => {}); throw e; }
+  finally { c.release(); }
+};
+const db = { query, withTransaction };
 
 before(async () => {
   const admin = new Client({ connectionString: ADMIN_URL });
@@ -119,14 +127,14 @@ function captureConsole() {
   return { lines, restore: () => Object.assign(console, orig) };
 }
 
-function makeApp({ env = {}, fetch = mockFetch({}), providers, logger } = {}) {
+function makeApp({ env = {}, fetch = mockFetch({}), providers, logger, importDeadlineMs } = {}) {
   const app = express();
   const big = express.json({ limit: '1mb' }), small = express.json();
   app.use((req, res, next) => (req.path === '/api/garmin/business/webhook' ? next()
     : (req.path.startsWith('/api/running/') ? big : small)(req, res, next)));
   const ready = registerGarmin(app, {
-    query, requireAuth, FORBIDDEN: { error: 'Forbidden' },
-    env: { NODE_ENV: 'test', ...env }, fetch, sleep: async () => {}, providers, logger,
+    query, withTransaction, requireAuth, FORBIDDEN: { error: 'Forbidden' },
+    env: { NODE_ENV: 'test', ...env }, fetch, sleep: async () => {}, providers, logger, importDeadlineMs,
   });
   return { app, ready, internals: ready.internals };
 }
@@ -528,7 +536,7 @@ describe('sync', () => {
       garminRun('d', { duration_s: 'NaN' }), garminRun('e', { started_at: new Date(Date.now() + 5 * 864e5).toISOString() }),
       garminRun('f', { started_at: '1980-01-01T00:00:00Z' }), garminRun('../../x'), garminRun("1'; DROP TABLE users;--"),
     ];
-    const r = await ingestActivities(query, u, [...bad, garminRun('ok', { elevation_gain_m: 1e9, geometry: [[999, 0], [0, 0]] })]);
+    const r = await ingestActivities(db, u, [...bad, garminRun('ok', { elevation_gain_m: 1e9, geometry: [[999, 0], [0, 0]] })]);
     assert.equal(r.inserted, 1);
     assert.equal(r.skipped, bad.length);
     const row = (await runs(u))[0];
@@ -880,4 +888,18 @@ describe('business provider (stub)', () => {
     const st = await request(app).get('/api/garmin/status').set(auth(u)).expect(200);
     assert.deepEqual(st.body.providers.map(p => [p.kind, p.connectMethod, p.capabilities.courses]), [['business', 'redirect', true]]);
   });
+});
+
+test('an import that runs past its deadline skips the remaining files and says so (no 500, nothing lost silently)', async () => {
+  const u = await makeUser();
+  const { app, ready } = makeApp({ importDeadlineMs: -1 }); // already expired: every file is skipped
+  await ready;
+  const res = await request(app).post('/api/running/import/batch').set(auth(u))
+    .attach('files', fixture('run.gpx'), 'run.gpx').attach('files', fixture('run.tcx'), 'run.tcx');
+  assert.equal(res.status, 200);
+  assert.equal(res.body.truncated, true);
+  assert.equal(res.body.inserted, 0);
+  assert.equal(res.body.failed_files, 2);
+  assert.match(res.body.results[0].error, /took too long/);
+  assert.equal((await runs(u)).length, 0);
 });

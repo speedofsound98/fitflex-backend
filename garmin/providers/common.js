@@ -19,6 +19,7 @@ const MESSAGES = {
   UPSTREAM: 'Garmin could not be reached. Sync will retry later.',
   NOT_CONFIGURED: 'Garmin sync is not fully set up on this server yet.',
   BAD_RESPONSE: 'Garmin sent a response we could not read.',
+  RECONNECT: 'Please reconnect your Garmin account.',
 };
 
 class ProviderError extends Error {

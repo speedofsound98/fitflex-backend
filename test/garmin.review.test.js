@@ -1,9 +1,7 @@
 // A3's independent security review of A2's Garmin code (feat/garmin), as tests.
 // A2's own suite is test/garmin.test.js; this file only covers what that one doesn't.
 //
-// The Garmin code is loaded from, in order: $GARMIN_ROOT, this repo (once feat/garmin is merged),
-// or the A2 worktree at ~/Projects/wt/garmin-backend. If none has garmin/index.js, every test
-// here is skipped (so CI on a branch without Garmin stays green).
+// It runs against this repo's garmin/ folder.
 // Issues are { todo: 'BUG: <file>:<line> ...' } tests; see ~/Projects/wt/REPORT-A3.md.
 
 const ADMIN_URL = process.env.TEST_PG_ADMIN_URL || 'postgresql://localhost:5432/postgres';
@@ -21,7 +19,6 @@ process.env.CLOUDINARY_CLOUD_NAME = '';
 const { test, before, after, beforeEach, describe } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { Client } = require('pg');
@@ -29,15 +26,23 @@ const jwt = require('jsonwebtoken');
 const request = require('supertest');
 const express = require('express');
 
-const GARMIN_ROOT = [process.env.GARMIN_ROOT, path.join(__dirname, '..'), path.join(os.homedir(), 'Projects', 'wt', 'garmin-backend')]
-  .find((r) => r && fs.existsSync(path.join(r, 'garmin', 'index.js'))); // eslint-disable-line security/detect-non-literal-fs-filename -- test-only: paths are built from GARMIN_ROOT and constants, not from input
-const skip = GARMIN_ROOT ? false : 'Garmin code not found (set GARMIN_ROOT or merge feat/garmin)';
+// Garmin is merged into this repo, so the review always runs against ./garmin (never skipped).
+const GARMIN_ROOT = path.join(__dirname, '..');
+const skip = false;
 // Modules are loaded lazily so a missing Garmin tree skips instead of crashing.
 const G = (m) => require(path.join(GARMIN_ROOT, 'garmin', m)); // eslint-disable-line security/detect-non-literal-require -- test-only: paths are built from GARMIN_ROOT and constants, not from input
 const dep = (name) => require(require.resolve(name, { paths: [GARMIN_ROOT] })); // eslint-disable-line security/detect-non-literal-require -- test-only: paths are built from GARMIN_ROOT and constants, not from input
 
 let pool, server;
 const query = (sql, params) => pool.query(sql, params);
+// One pooled connection per transaction, like server.js withTransaction().
+const withTransaction = async (fn) => {
+  const c = await pool.connect();
+  try { await c.query('BEGIN'); const r = await fn(c); await c.query('COMMIT'); return r; }
+  catch (e) { await c.query('ROLLBACK').catch(() => {}); throw e; }
+  finally { c.release(); }
+};
+const db = { query, withTransaction };
 
 before(async () => {
   if (skip) return;
@@ -106,7 +111,7 @@ function makeApp({ env = {}, fetch = mockFetch(() => { throw new Error('unexpect
   app.use((req, res, next) => (req.path === '/api/garmin/business/webhook' ? next()
     : (req.path.startsWith('/api/running/') ? big : small)(req, res, next)));
   const ready = G('index').registerGarmin(app, {
-    query, requireAuth, FORBIDDEN: { error: 'Forbidden' },
+    query, withTransaction, requireAuth, FORBIDDEN: { error: 'Forbidden' },
     env: { NODE_ENV: 'test', ...env }, fetch, sleep: async () => {}, logger, providers,
   });
   return { app, ready, internals: ready.internals };
@@ -223,7 +228,6 @@ describe('secrets', { skip }, () => {
   });
 
   test('a credential that can\'t be decrypted tells the user to reconnect',
-    { todo: 'BUG: garmin/sync.js:47 maps DecryptError to UPSTREAM, so last_error says "Garmin could not be reached. Sync will retry later." forever instead of asking the user to reconnect' },
     async () => {
       const u = await makeUser();
       const { app } = makeApp({ env: personalEnv(u), fetch: tokenFetch() });
@@ -350,7 +354,6 @@ describe('untrusted files', { skip }, () => {
   const imp = (app, u, buf, name) => request(app).post('/api/running/import').set(auth(u)).attach('file', buf, name);
 
   test('a long GPX track (150k timed points, e.g. a 42 h ultra at 1 s) imports instead of failing',
-    { todo: 'BUG: garmin/fit.js:144,149 Math.min(...times)/Math.max(...times) throw RangeError (stack overflow) above ~120k points, below the 200k point limit; use a loop or reduce' },
     () => {
       const out = G('fit').parseGpx(gpx(150000));
       assert.equal(out.length, 1);
@@ -372,7 +375,6 @@ describe('untrusted files', { skip }, () => {
   });
 
   test('nested zips are capped at 2,000 track files in total, not 2,000 per archive',
-    { todo: 'BUG: garmin/fit.js:348 checks ZIP_MAX_ENTRIES per archive; with nesting a ~27 KB upload yields 3,000 files (≈1M at the 10 MB cap) for the worker to parse; count files in the shared budget' },
     async () => {
       const tiny = gpx(2);
       const inner = await zip(Array.from({ length: 1000 }, (_, i) => [`r${i}.gpx`, tiny]));
@@ -522,7 +524,7 @@ describe('business stub', { skip }, () => {
   });
 
   test('webhook signature check is constant-time (timingSafeEqual) — by inspection', () => {
-    const src = fs.readFileSync(path.join(GARMIN_ROOT, 'garmin', 'providers', 'business.js'), 'utf8'); // eslint-disable-line security/detect-non-literal-fs-filename -- test-only: paths are built from GARMIN_ROOT and constants, not from input
+    const src = fs.readFileSync(path.join(GARMIN_ROOT, 'garmin', 'providers', 'business.js'), 'utf8');  
     assert.match(src, /crypto\.timingSafeEqual\(/);
     assert.ok(!/\b(signature|sig|given)\s*[!=]==?\s*(expected|digest)|digest\('hex'\)\s*[!=]==/.test(src), 'string compare of signatures');
   });
@@ -567,16 +569,15 @@ describe('idempotency', { skip }, () => {
   test('sequential: file import then provider sync of the same run → one row that adopts the Garmin id', async () => {
     const u = await makeUser();
     const { ingestActivities } = G('ingest');
-    await ingestActivities(query, u, [fileAct()]);
-    await ingestActivities(query, u, [fileAct({ external_id: 'garmin:123', provider: 'personal', started_at: '2026-11-01T07:00:30.000Z' })]);
-    await ingestActivities(query, u, [fileAct({ external_id: 'garmin:123', provider: 'business' })]);
+    await ingestActivities(db, u, [fileAct()]);
+    await ingestActivities(db, u, [fileAct({ external_id: 'garmin:123', provider: 'personal', started_at: '2026-11-01T07:00:30.000Z' })]);
+    await ingestActivities(db, u, [fileAct({ external_id: 'garmin:123', provider: 'business' })]);
     const rows = await runs(u);
     assert.equal(rows.length, 1);
     assert.equal(rows[0].external_id, 'garmin:123');
   });
 
   test('concurrent imports of the same file insert it once',
-    { todo: 'BUG: garmin/ingest.js:83-107 checks for a near-duplicate, then inserts, with no lock; file rows have external_id NULL so the unique index can\'t catch it (double-click / two tabs → two rows). Take pg_advisory_xact_lock(user_id) in a transaction, or a unique key on (user_id, date_trunc(minute, started_at))' },
     async () => {
       const u = await makeUser();
       const { ingestActivities } = G('ingest');
@@ -584,23 +585,22 @@ describe('idempotency', { skip }, () => {
       let worst = 0;
       for (let rep = 0; rep < 3; rep++) {
         await pool.query('DELETE FROM run_activities WHERE user_id=$1', [u]);
-        await Promise.all(Array.from({ length: 8 }, () => ingestActivities(query, u, [fileAct()])));
+        await Promise.all(Array.from({ length: 8 }, () => ingestActivities(db, u, [fileAct()])));
         worst = Math.max(worst, (await runs(u)).length);
       }
       assert.equal(worst, 1, `${worst} rows for one run`);
     });
 
   test('concurrent file import and provider sync of the same run insert it once',
-    { todo: 'BUG: garmin/ingest.js:83-107 same race: a file row (external_id NULL) and a sync row (garmin:<id>) for one run both pass the near-duplicate check' },
     async () => {
       const u = await makeUser();
       const { ingestActivities } = G('ingest');
       await Promise.all(Array.from({ length: 10 }, () => pool.query('SELECT 1')));
       await Promise.all([
-        ingestActivities(query, u, [fileAct()]),
-        ingestActivities(query, u, [fileAct({ external_id: 'garmin:777', provider: 'personal' })]),
-        ingestActivities(query, u, [fileAct()]),
-        ingestActivities(query, u, [fileAct({ external_id: 'garmin:777', provider: 'personal' })]),
+        ingestActivities(db, u, [fileAct()]),
+        ingestActivities(db, u, [fileAct({ external_id: 'garmin:777', provider: 'personal' })]),
+        ingestActivities(db, u, [fileAct()]),
+        ingestActivities(db, u, [fileAct({ external_id: 'garmin:777', provider: 'personal' })]),
       ]);
       assert.equal((await runs(u)).length, 1);
     });
@@ -609,7 +609,7 @@ describe('idempotency', { skip }, () => {
     const u = await makeUser();
     const { ingestActivities } = G('ingest');
     const res = await Promise.all(Array.from({ length: 6 }, () =>
-      ingestActivities(query, u, [fileAct({ external_id: 'garmin:42', provider: 'personal' })])));
+      ingestActivities(db, u, [fileAct({ external_id: 'garmin:42', provider: 'personal' })])));
     assert.equal((await runs(u)).length, 1);
     assert.equal(res.reduce((s, r) => s + r.inserted, 0), 1);
   });
@@ -617,7 +617,7 @@ describe('idempotency', { skip }, () => {
   test('the same activity id for two different users is two rows (dedupe is per user)', async () => {
     const a = await makeUser(), b = await makeUser();
     const { ingestActivities } = G('ingest');
-    for (const u of [a, b]) await ingestActivities(query, u, [fileAct({ external_id: 'garmin:9', provider: 'personal' })]);
+    for (const u of [a, b]) await ingestActivities(db, u, [fileAct({ external_id: 'garmin:9', provider: 'personal' })]);
     assert.equal((await runs(a)).length, 1);
     assert.equal((await runs(b)).length, 1);
   });
@@ -625,7 +625,7 @@ describe('idempotency', { skip }, () => {
   test('ingest refuses hostile external ids', async () => {
     const u = await makeUser();
     const { ingestActivities } = G('ingest');
-    const r = await ingestActivities(query, u, ["garmin:1' OR '1'='1", 'garmin:../x', 'strava:1', 'garmin:' + 'a'.repeat(65), 42, { id: 1 }]
+    const r = await ingestActivities(db, u, ["garmin:1' OR '1'='1", 'garmin:../x', 'strava:1', 'garmin:' + 'a'.repeat(65), 42, { id: 1 }]
       .map((id) => fileAct({ external_id: id, provider: 'personal' })));
     assert.equal(r.inserted, 0);
     assert.equal(r.skipped, 6);

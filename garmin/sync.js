@@ -3,6 +3,7 @@
 
 const { ingestActivities } = require('./ingest');
 const { ProviderError, NotImplemented, MESSAGES } = require('./providers/common');
+const { DecryptError } = require('./store');
 
 const DAY_MS = 864e5;
 const INITIAL_DAYS = 30;     // first sync of a pull provider with history
@@ -18,7 +19,7 @@ function chunkRange(from, to, days) {
   return out;
 }
 
-function createSync({ query, store, now = () => Date.now(), logger = console }) {
+function createSync({ db, store, now = () => Date.now(), logger = console }) {
   // → { kind, inserted, duplicates, skipped, dailies } or { kind, error, message, busy? }
   async function syncConnection(conn, provider, { from, to } = {}) {
     // Atomic claim on the connection row: works across server instances (see store.claimSync).
@@ -34,7 +35,7 @@ function createSync({ query, store, now = () => Date.now(), logger = console }) 
         : new Date(end.getTime() - INITIAL_DAYS * DAY_MS));
       for (const range of chunkRange(start, end, provider.maxRangeDays || 1)) {
         const acts = await provider.fetchActivities(conn, range);
-        const r = await ingestActivities(query, conn.user_id, Array.isArray(acts) ? acts : []);
+        const r = await ingestActivities(db, conn.user_id, Array.isArray(acts) ? acts : []);
         total.inserted += r.inserted; total.duplicates += r.duplicates; total.skipped += r.skipped;
         const days = await provider.fetchDailies(conn, range);
         if (Array.isArray(days) && days.length) total.dailies += await store.saveDailies(conn.user_id, provider.kind, days);
@@ -44,7 +45,12 @@ function createSync({ query, store, now = () => Date.now(), logger = console }) 
       await store.markSynced(conn.user_id, provider.kind, end);
       return total;
     } catch (e) {
-      const code = e instanceof ProviderError ? e.code : e instanceof NotImplemented ? 'NOT_CONFIGURED' : 'UPSTREAM';
+      // A stored credential that no longer decrypts (key rotated away, tampered row) won't fix itself:
+      // ask the user to reconnect instead of promising a retry.
+      const code = e instanceof ProviderError ? e.code
+        : e instanceof NotImplemented ? 'NOT_CONFIGURED'
+        : e instanceof DecryptError ? 'RECONNECT'
+        : 'UPSTREAM';
       const message = MESSAGES[code];
       // Fixed strings only: never the error text, which could echo upstream content.
       logger.error(`[garmin] sync failed for a ${provider.kind} connection: ${code}`);

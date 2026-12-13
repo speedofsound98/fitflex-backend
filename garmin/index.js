@@ -74,10 +74,11 @@ ${pts}
 
 function registerGarmin(app, deps) {
   const {
-    query, requireAuth, FORBIDDEN,
+    query, withTransaction, requireAuth, FORBIDDEN,
     env = process.env, fetch = globalThis.fetch, sleep, now = () => Date.now(),
     logger = console, startCron = false, cron = require('node-cron'),
     providers: providerOverrides = {},
+    importDeadlineMs = 60 * 1000, // whole-request parse budget; remaining files are skipped, not lost
   } = deps;
 
   const personalOn = flag(env.GARMIN_PERSONAL_ENABLED);
@@ -89,7 +90,9 @@ function registerGarmin(app, deps) {
   if (anyOn && !keyring) logger.error('[garmin] GARMIN_ENC_KEY is missing or invalid — Garmin routes are disabled (503)');
 
   const store = createStore({ query, cipher });
-  const sync = createSync({ query, store, now, logger });
+  if (typeof withTransaction !== 'function') throw new Error('registerGarmin needs withTransaction (ingest locks per user)');
+  const db = { query, withTransaction };
+  const sync = createSync({ db, store, now, logger });
   const oauth = createOAuth({ store });
 
   const providers = {};
@@ -195,10 +198,17 @@ function registerGarmin(app, deps) {
     const parser = createParser();
     const found = [];
     const perFile = [];
+    const deadline = now() + importDeadlineMs;
+    let truncated = false;
     try {
       const take = async (name, buf) => {
         const entry = { name: String(name).split('/').pop().slice(0, 120), found: 0 };
         perFile.push(entry);
+        if (now() > deadline) {
+          truncated = true;
+          entry.error = 'Skipped: this upload took too long. Upload the remaining files again.';
+          return;
+        }
         try {
           for (const a of await parser.parse(name, buf)) {
             if (found.length >= IMPORT_MAX_ACTIVITIES) break;
@@ -216,11 +226,12 @@ function registerGarmin(app, deps) {
     } finally {
       parser.close().catch(() => {});
     }
-    const r = await ingestActivities(query, userId, found, { tz });
+    const r = await ingestActivities(db, userId, found, { tz });
     return {
       files: perFile.length,
       failed_files: perFile.filter((f) => f.error).length,
       found: found.length,
+      truncated,
       inserted: r.inserted, duplicates: r.duplicates, skipped: r.skipped,
       distance_m: r.distance_m, ids: r.ids,
       results: perFile,
