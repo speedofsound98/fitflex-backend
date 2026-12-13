@@ -334,20 +334,24 @@ function optionalAuth(req) {
   try { return jwt.verify(token, JWT_SECRET); } catch { return null; }
 }
 
-// requireAuth middleware — verifies JWT from cookie OR Authorization header
+// requireAuth middleware — verifies a JWT from the Authorization header OR the cookie.
+// The Bearer token is tried first: it is what the app sends from the current session,
+// while the cross-site cookie can be an old one the browser kept from an earlier login
+// (a stale cookie used to win and lock members out until they logged out and back in).
 function requireAuth(req, res, next) {
-  let token = req.cookies?.fitflex_token;
-  if (!token) {
-    const auth = req.headers.authorization;
-    if (auth && auth.startsWith('Bearer ')) token = auth.slice(7);
+  const auth = req.headers.authorization;
+  const candidates = [
+    auth && auth.startsWith('Bearer ') ? auth.slice(7) : null,
+    req.cookies?.fitflex_token,
+  ].filter(Boolean);
+  if (!candidates.length) return res.status(401).json({ error: 'Not authenticated' });
+  for (const token of candidates) {
+    try {
+      req.user = jwt.verify(token, JWT_SECRET);
+      return next();
+    } catch { /* try the next one */ }
   }
-  if (!token) return res.status(401).json({ error: 'Not authenticated' });
-  try {
-    req.user = jwt.verify(token, JWT_SECRET);
-    next();
-  } catch {
-    return res.status(401).json({ error: 'Session expired — please log in again' });
-  }
+  return res.status(401).json({ error: 'Session expired — please log in again' });
 }
 
 // ---- Ownership helpers (authorization) ----
