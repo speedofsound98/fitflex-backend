@@ -223,7 +223,7 @@ describe('secrets', { skip }, () => {
   });
 
   test('a credential that can\'t be decrypted tells the user to reconnect',
-    { todo: 'BUG: garmin/sync.js:48 maps DecryptError to UPSTREAM, so last_error says "Garmin could not be reached. Sync will retry later." forever instead of asking the user to reconnect' },
+    { todo: 'BUG: garmin/sync.js:47 maps DecryptError to UPSTREAM, so last_error says "Garmin could not be reached. Sync will retry later." forever instead of asking the user to reconnect' },
     async () => {
       const u = await makeUser();
       const { app } = makeApp({ env: personalEnv(u), fetch: tokenFetch() });
