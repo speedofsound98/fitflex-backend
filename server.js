@@ -20,6 +20,7 @@ const fs = require('fs');
 const cloudinary = require('cloudinary').v2;
 const sanitizeHtml = require('sanitize-html');
 const helmet = require('helmet');
+const { registerRunning } = require('./running');
 
 // Escape user-controlled text before putting it into email HTML. Without this,
 // a studio/user name or message could inject links/markup into emails that
@@ -108,7 +109,12 @@ const CREDIT_PACKS = [
 // The Stripe webhook must receive the raw, unparsed body to verify its
 // signature, so skip JSON parsing for that one route.
 const jsonParser = express.json();
-app.use((req, res, next) => (req.path === '/api/payments/webhook' ? next() : jsonParser(req, res, next)));
+// Running routes/tracks carry long polylines; give them a bigger body limit.
+const bigJsonParser = express.json({ limit: '1mb' });
+app.use((req, res, next) => {
+  if (req.path === '/api/payments/webhook') return next();
+  return (req.path.startsWith('/api/running/') ? bigJsonParser : jsonParser)(req, res, next);
+});
 app.use(cookieParser());
 
 // ---- File uploads ----
@@ -3307,9 +3313,12 @@ app.post('/api/workout-plan/export', requireAuth, async (req, res) => {
   }
 });
 
+// ---- Running (routes, runs, weekly mileage) — see running.js ----
+const runningReady = registerRunning(app, { query, requireAuth, FORBIDDEN });
+
 // ---- Start ----
 // Exported for tests; only listen when run directly (`node server.js`).
-module.exports = { app, pool, schemaReady, esc };
+module.exports = { app, pool, schemaReady, runningReady, esc };
 if (require.main === module) app.listen(port, '0.0.0.0', () => {
   console.log(`FitFlex backend running on http://0.0.0.0:${port}`);
   console.log(resend
