@@ -11,6 +11,7 @@ const DAY_MS = 864e5;
 const VISIBILITY = ['private', 'friends', 'public'];
 const DEFAULT_PREFS = { unit: 'km', weekly_goal_km: null, visibility: 'private' };
 const { rateLimit, MemoryStore } = require('express-rate-limit');
+const { registerRunningProfile } = require('./running-profile');
 
 // Strict number parsing: real JSON numbers, or plain numeric strings (query params).
 // Number() alone would accept [5000], true, null and "" (→ 0); those are NaN here.
@@ -692,9 +693,12 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
     }
   });
 
+  // Habits + private heatmap for route suggestions (running-profile.js).
+  const profileReady = registerRunningProfile(app, { query, guard, validTz });
+  const allReady = Promise.all([ready, profileReady]);
   // Tests reset user ids between cases, so they reset the per-user write counters too.
-  ready.resetRateLimits = () => limiterStore.resetAll();
-  return ready;
+  allReady.resetRateLimits = () => { limiterStore.resetAll(); profileReady.resetRateLimits(); };
+  return allReady;
 }
 
 module.exports = { registerRunning, _test: { parseLatLngs, pathLength, thin, validTz } };

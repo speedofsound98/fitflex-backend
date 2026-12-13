@@ -61,6 +61,7 @@ async function makeUser() {
   const r = await pool.query(`INSERT INTO users (name, email, password) VALUES ('r', $1, 'x') RETURNING id`, [`u${Math.random()}@test.dev`]);
   return r.rows[0].id;
 }
+// eslint-disable-next-line security/detect-non-literal-fs-filename -- fixed fixture names from this file, inside test/fixtures
 const fixture = (n) => fs.readFileSync(path.join(__dirname, 'fixtures', n));
 const imp = (u, file) => request(app).post('/api/running/import').set(auth(u)).attach('file', fixture(file), file);
 const runs = async (u) => (await pool.query('SELECT * FROM run_activities WHERE user_id=$1 ORDER BY id', [u])).rows;
