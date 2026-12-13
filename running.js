@@ -221,11 +221,15 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
     const sets = cols.map((c, i) => `${c}=$${i + 3}`);
     const vals = cols.map(c => (c === 'waypoints' || c === 'geometry' ? JSON.stringify(value[c]) : value[c]));
     try {
+      // Column names come from a fixed allow-list (readRouteBody's keys); every value is a $n parameter.
+      /* eslint-disable no-restricted-syntax -- allow-listed column builder, see above */
       const r = await query(
+        // nosemgrep: javascript.express.security.injection.tainted-sql-string.tainted-sql-string
         `UPDATE run_routes SET ${sets.join(', ')}, updated_at=NOW()
           WHERE id=$1 AND user_id=$2 RETURNING *`,
         [id, req.user.id, ...vals]
       );
+      /* eslint-enable no-restricted-syntax */
       if (!r.rows[0]) return res.status(404).json({ error: 'Route not found' });
       res.json({ route: shapeRoute(r.rows[0], { full: true }) });
     } catch {
@@ -375,6 +379,7 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
       if (error) return res.status(400).json({ error });
       const vals = ACT_COLS.map(c => (c === 'geometry' ? (value.geometry ? JSON.stringify(value.geometry) : null) : value[c] ?? null));
       const r = await query(
+        // eslint-disable-next-line no-restricted-syntax -- column names come from a fixed allow-list (ACT_COLS); every value is a $n parameter
         `INSERT INTO run_activities (user_id, ${ACT_COLS.join(', ')})
          VALUES ($1, ${ACT_COLS.map((_, i) => `$${i + 2}`).join(', ')}) RETURNING *`,
         [req.user.id, ...vals]
@@ -394,11 +399,15 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
       const cols = Object.keys(value).filter(c => ACT_COLS.includes(c));
       if (!cols.length) return res.status(400).json({ error: 'Nothing to update' });
       const vals = cols.map(c => (c === 'geometry' ? (value.geometry ? JSON.stringify(value.geometry) : null) : value[c]));
+      // Column names come from a fixed allow-list (cols filtered by ACT_COLS); every value is a $n parameter.
+      /* eslint-disable no-restricted-syntax -- allow-listed column builder, see above */
       const r = await query(
+        // nosemgrep: javascript.express.security.injection.tainted-sql-string.tainted-sql-string
         `UPDATE run_activities SET ${cols.map((c, i) => `${c}=$${i + 3}`).join(', ')}
           WHERE id=$1 AND user_id=$2 RETURNING *`,
         [id, req.user.id, ...vals]
       );
+      /* eslint-enable no-restricted-syntax */
       if (!r.rows[0]) return res.status(404).json({ error: 'Run not found' });
       res.json({ activity: shapeActivity(r.rows[0], { full: true }) });
     } catch {

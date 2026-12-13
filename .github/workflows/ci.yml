@@ -32,6 +32,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run lint
+      # Runs every test/*.test.js, including running.test.js, running.security.test.js
+      # and running.stats.test.js (todo tests report but don't fail the build).
       - run: npm test
       - name: Dependency audit (production deps, high+)
         run: npm audit --omit=dev --audit-level=high
@@ -45,10 +47,14 @@ jobs:
       - uses: actions/checkout@v4
       # raw-html-format is excluded: every email template value goes through esc(),
       # which Semgrep can't see. Re-check by hand when adding new email HTML.
+      # Local rules first prove themselves against their fixtures (ruleid:/ok: comments).
+      - name: Test local Semgrep rules
+        run: semgrep --test --metrics=off --config .semgrep/running.yml .semgrep/running.js
       - run: >-
           semgrep scan --metrics=off --error
           --config p/javascript --config p/nodejs --config p/expressjs --config p/secrets
-          --exclude node_modules --exclude test
+          --config .semgrep/running.yml
+          --exclude node_modules --exclude test --exclude .semgrep
           --exclude-rule javascript.express.security.injection.raw-html-format.raw-html-format
 
   gitleaks:

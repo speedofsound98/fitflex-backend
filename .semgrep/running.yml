@@ -1,0 +1,38 @@
+rules:
+  - id: running-route-missing-auth-guard
+    languages: [javascript]
+    severity: ERROR
+    message: >-
+      Every /api/running and /api/garmin route must have `guard` (requireAuth + requireMember)
+      or `requireAuth` as its first middleware (2nd argument). Without it the handler runs for
+      anonymous callers and studios, and req.user.id is undefined.
+      The Garmin business webhook is exempt (it is authenticated by Garmin's signature).
+    metadata:
+      category: security
+      cwe: 'CWE-306: Missing Authentication for Critical Function'
+    patterns:
+      - pattern-either:
+          - pattern: $APP.$METHOD("$PATH", ...)
+      - metavariable-regex:
+          metavariable: $METHOD
+          regex: ^(get|post|put|patch|delete|all)$
+      - metavariable-regex:
+          metavariable: $PATH
+          regex: ^/api/(running|garmin)(/|$)
+      - metavariable-regex:
+          metavariable: $PATH
+          regex: ^(?!.*/webhook(/|$))
+      - pattern-not: $APP.$METHOD("$PATH", guard, ...)
+      - pattern-not: $APP.$METHOD("$PATH", requireAuth, ...)
+      - pattern-not: $APP.$METHOD("$PATH", [requireAuth, ...], ...)
+
+  - id: running-route-dynamic-path
+    languages: [javascript]
+    severity: WARNING
+    message: >-
+      Running/Garmin routes should use a literal path so the auth-guard rule can check them.
+    patterns:
+      - pattern: $APP.$METHOD(`...${$X}...`, ...)
+      - metavariable-regex:
+          metavariable: $METHOD
+          regex: ^(get|post|put|patch|delete|all)$
