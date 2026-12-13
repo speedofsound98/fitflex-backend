@@ -213,9 +213,9 @@ function createStore({ query, cipher }) {
       // Millisecond precision so the JS Date we get back matches exactly in releaseSync().
       `UPDATE garmin_connections SET sync_started_at=date_trunc('milliseconds', clock_timestamp())
         WHERE user_id=$1 AND provider=$2
-          AND (sync_started_at IS NULL OR sync_started_at < NOW() - interval '${SYNC_CLAIM_TTL}')
+          AND (sync_started_at IS NULL OR sync_started_at < NOW() - $3::interval)
         RETURNING *`,
-      [userId, provider]
+      [userId, provider, SYNC_CLAIM_TTL]
     );
     return r.rows[0] || null;
   }

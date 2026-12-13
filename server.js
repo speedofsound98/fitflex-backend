@@ -21,6 +21,7 @@ const cloudinary = require('cloudinary').v2;
 const sanitizeHtml = require('sanitize-html');
 const helmet = require('helmet');
 const { registerRunning } = require('./running');
+const { registerGarmin } = require('./garmin');
 
 // Escape user-controlled text before putting it into email HTML. Without this,
 // a studio/user name or message could inject links/markup into emails that
@@ -111,8 +112,10 @@ const CREDIT_PACKS = [
 const jsonParser = express.json();
 // Running routes/tracks carry long polylines; give them a bigger body limit.
 const bigJsonParser = express.json({ limit: '1mb' });
+const RAW_BODY_PATHS = new Set(['/api/payments/webhook', '/api/garmin/business/webhook']);
 app.use((req, res, next) => {
-  if (req.path === '/api/payments/webhook') return next();
+  // Webhooks verify a signature over the raw body, so they skip the JSON parser.
+  if (RAW_BODY_PATHS.has(req.path)) return next();
   return (req.path.startsWith('/api/running/') ? bigJsonParser : jsonParser)(req, res, next);
 });
 app.use(cookieParser());
@@ -3315,10 +3318,16 @@ app.post('/api/workout-plan/export', requireAuth, async (req, res) => {
 
 // ---- Running (routes, runs, weekly mileage) — see running.js ----
 const runningReady = registerRunning(app, { query, requireAuth, FORBIDDEN });
+// ---- Garmin (Personal API now, business program later) + FIT/GPX import — see garmin/ ----
+// Routes register synchronously; ingest only runs on requests, after both migrations have settled.
+const garminReady = Promise.all([
+  runningReady,
+  registerGarmin(app, { query, requireAuth, FORBIDDEN, startCron: require.main === module }),
+]);
 
 // ---- Start ----
 // Exported for tests; only listen when run directly (`node server.js`).
-module.exports = { app, pool, schemaReady, runningReady, esc };
+module.exports = { app, pool, schemaReady, runningReady, garminReady, esc };
 if (require.main === module) app.listen(port, '0.0.0.0', () => {
   console.log(`FitFlex backend running on http://0.0.0.0:${port}`);
   console.log(resend

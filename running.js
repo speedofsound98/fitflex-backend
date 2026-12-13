@@ -141,6 +141,12 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
       )`))
     .then(() => query(`CREATE INDEX IF NOT EXISTS idx_run_activities_user ON run_activities(user_id, started_at DESC)`))
     .then(() => query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS running_prefs JSONB`))
+    // Garmin / file imports: a provider id for idempotent re-imports, and the 'garmin' source.
+    .then(() => query(`ALTER TABLE run_activities ADD COLUMN IF NOT EXISTS external_id TEXT`))
+    .then(() => query(`ALTER TABLE run_activities DROP CONSTRAINT IF EXISTS run_activities_source_check`))
+    .then(() => query(`ALTER TABLE run_activities ADD CONSTRAINT run_activities_source_check
+                         CHECK (source IN ('manual','gpx','route','garmin'))`))
+    .then(() => query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_run_activities_external ON run_activities(user_id, external_id)`))
     .catch(e => console.error('[running] table init error:', e.message));
 
   // Members only — studios have no runs. Runs after requireAuth.
