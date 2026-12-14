@@ -251,7 +251,7 @@ curl http://localhost:3000/api/ping
 | Variable | Value |
 |----------|-------|
 | `DATABASE_URL` | Render internal PostgreSQL URL |
-| `FRONTEND_URL` | Frontend URL: `https://www.nadavhardof.com` (password-reset links, Stripe return pages, sitemap) |
+| `FRONTEND_URL` | Frontend URL: `https://fitflex.nadavhardof.com` (password-reset links, Stripe return pages, sitemap) |
 | `ADMIN_SECRET` | Admin dashboard password |
 | `JWT_SECRET` | Random string (`openssl rand -hex 32`) |
 | `NODE_ENV` | `production` |
