@@ -88,7 +88,7 @@ const newObjectsPresent = async () => {
 const STUDIO_COLS = ['slug', 'name_he', 'tagline_he', 'about_he', 'location_he', 'city_he', 'services', 'updated_at'];
 // Studio profile 2.0 (studio-profile.js)
 const PROFILE_COLS = ['opening_hours', 'session_minutes', 'service_details', 'languages', 'bring', 'bring_he', 'step_free',
-  'floor', 'parking', 'parking_he', 'access_notes', 'access_notes_he', 'neighbourhood_he', 'contact'];
+  'floor', 'floor_he', 'parking', 'parking_he', 'access_notes', 'access_notes_he', 'neighbourhood_he', 'contact'];
 const SLOT_BOOKING_COLS = ['lang', 'reminder_sent_at'];
 
 // Starts `node server.js` as Render would, waits until it serves and its migrations have settled, then stops it.
@@ -250,7 +250,7 @@ test('first production start: no startup errors, the new tables exist, existing 
   assert.deepEqual(removed, [], 'pre-existing schema objects changed');
   const added = now.filter((x) => !preSchema.includes(x));
   for (const x of added) {
-    assert.match(x, /run_routes|run_activities|garmin_|users\.running_prefs|studio_slug_history|uq_studios_slug|studios\.(slug|name_he|tagline_he|about_he|location_he|city_he|services|updated_at|opening_hours|session_minutes|service_details|languages|bring|bring_he|step_free|floor|parking|parking_he|access_notes|access_notes_he|neighbourhood_he|contact) |slot_bookings\.(lang|reminder_sent_at) /, `unexpected schema change: ${x}`);
+    assert.match(x, /run_routes|run_activities|garmin_|users\.running_prefs|studio_slug_history|uq_studios_slug|studios\.(slug|name_he|tagline_he|about_he|location_he|city_he|services|updated_at|opening_hours|session_minutes|service_details|languages|bring|bring_he|step_free|floor|floor_he|parking|parking_he|access_notes|access_notes_he|neighbourhood_he|contact) |slot_bookings\.(lang|reminder_sent_at) /, `unexpected schema change: ${x}`);
   }
   // Every existing studio got a unique, name-based page address
   const slugs = (await db.query('SELECT slug FROM studios')).rows.map(r => r.slug);

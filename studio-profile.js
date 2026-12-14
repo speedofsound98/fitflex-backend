@@ -4,7 +4,7 @@
 //   session_minutes  INT[]  e.g. {45,60}; the first is the default length of a new appointment slot
 //   service_details  JSONB  { shiatsu: { en: "Zen shiatsu", he: "שיאצו זן" } }
 //   languages        JSONB  [{ code: "he", level: "fluent" }, …]
-//   bring, bring_he, step_free, floor, parking, parking_he, access_notes, access_notes_he, neighbourhood_he
+//   bring, bring_he, step_free, floor, floor_he, parking, parking_he, access_notes, access_notes_he, neighbourhood_he
 //   contact          JSONB  { whatsapp, show_whatsapp, show_phone, email, show_email }
 //                           Only what the studio switched on is public (PUBLIC_CONTACT_SQL).
 //
@@ -20,7 +20,7 @@ const LEVELS = ['fluent', 'conversational'];
 
 const TEXT_LIMITS = {
   bring: 300, bring_he: 300, access_notes: 300, access_notes_he: 300,
-  parking: 160, parking_he: 160, floor: 60, neighbourhood_he: 60,
+  parking: 160, parking_he: 160, floor: 60, floor_he: 60, neighbourhood_he: 60,
 };
 
 // Public view of `contact`: only the parts the studio switched on. `phone` is the studio's
@@ -31,7 +31,7 @@ const PUBLIC_CONTACT_SQL = `jsonb_strip_nulls(jsonb_build_object(
   'phone', CASE WHEN contact->>'show_phone' = 'true' THEN phone END)) AS contact`;
 
 const PROFILE_PUBLIC_COLS = 'opening_hours, session_minutes, service_details, languages, bring, bring_he, ' +
-  'step_free, floor, parking, parking_he, access_notes, access_notes_he, neighbourhood_he, ' + PUBLIC_CONTACT_SQL;
+  'step_free, floor, floor_he, parking, parking_he, access_notes, access_notes_he, neighbourhood_he, ' + PUBLIC_CONTACT_SQL;
 
 const TIME = /^([01]\d|2[0-3]):([0-5]\d)$|^24:00$/;
 const toMin = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
@@ -281,6 +281,7 @@ function registerStudioProfile({ query, sendEmail, esc, siteUrl }) {
       'ALTER TABLE studios ADD COLUMN IF NOT EXISTS bring_he TEXT',
       'ALTER TABLE studios ADD COLUMN IF NOT EXISTS step_free BOOLEAN',
       'ALTER TABLE studios ADD COLUMN IF NOT EXISTS floor TEXT',
+      'ALTER TABLE studios ADD COLUMN IF NOT EXISTS floor_he TEXT',
       'ALTER TABLE studios ADD COLUMN IF NOT EXISTS parking TEXT',
       'ALTER TABLE studios ADD COLUMN IF NOT EXISTS parking_he TEXT',
       'ALTER TABLE studios ADD COLUMN IF NOT EXISTS access_notes TEXT',

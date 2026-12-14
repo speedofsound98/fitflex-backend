@@ -136,7 +136,7 @@ test('cleanProfileFields: sessions, styles, languages, contact, text limits', ()
     { contact: { email: 'not-an-email', show_email: true } }, { contact: { show_email: true } },
     { contact: { show_phone: 'yes' } }, { contact: 'x' },
     { bring: 'x'.repeat(301) }, { access_notes_he: 'x'.repeat(301) }, { parking: 5 }, { step_free: 'yes' },
-    { neighbourhood_he: 'x'.repeat(61) }, { opening_hours: { mon: [['10:00', '09:00']] } },
+    { neighbourhood_he: 'x'.repeat(61) }, { floor_he: 'x'.repeat(61) }, { opening_hours: { mon: [['10:00', '09:00']] } },
   ]) {
     assert.ok(cleanProfileFields(bad).error, JSON.stringify(bad));
   }
@@ -171,7 +171,7 @@ test('the studio saves its whole profile; weekly hours also set the calendar ran
     service_details: { shiatsu: { en: 'Zen shiatsu, Namikoshi', he: 'שיאצו זן, נמיקושי' } },
     languages: [{ code: 'he', level: 'fluent' }, { code: 'fr', level: 'fluent' }, { code: 'de', level: 'conversational' }],
     bring: 'Loose, comfortable clothes', bring_he: 'בגדים נוחים',
-    step_free: true, floor: 'ground', parking: 'Free street parking', parking_he: 'חניה חופשית ברחוב',
+    step_free: true, floor: 'ground', floor_he: 'קומת קרקע', parking: 'Free street parking', parking_he: 'חניה חופשית ברחוב',
     access_notes: 'One small step at the gate', access_notes_he: 'מדרגה קטנה בשער', neighbourhood_he: 'בקעה',
     contact: { whatsapp: '050-123-4567', show_whatsapp: true, show_phone: true, email: 'hi@laurence.test', show_email: false },
   };
@@ -186,6 +186,7 @@ test('the studio saves its whole profile; weekly hours also set the calendar ran
   assert.equal(s.languages.length, 3);
   assert.equal(s.step_free, true);
   assert.equal(s.neighbourhood_he, 'בקעה');
+  assert.equal(s.floor_he, 'קומת קרקע');
   // Public: only what is switched on (email is set but off).
   assert.deepEqual(s.contact, { whatsapp: '+972501234567', phone: '02-555-1234' });
   // The studio itself also gets its full settings back.
@@ -333,4 +334,16 @@ test('emails: escaped, in the member\'s language, times in Israel time', () => {
   assert.doesNotMatch(studio.html, /<script>|<img src=x/);
   assert.match(studio.html, /09:30 \(Israel time\)/);
   assert.equal(studioBookingEmail({ ...row, user_name: 'a\r\nBcc: x' }, require('../server').esc).subject.includes('\n'), false);
+});
+
+test('every date the server writes into an email or notification is in Israel time', () => {
+  // The server runs in UTC on Render; a toLocale…String without a time zone printed times 2–3 h early.
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  const calls = src.match(/toLocale(Date|Time)?String\([^)]*/g) || [];
+  assert.ok(calls.length >= 14, `found ${calls.length}`);
+  for (const c of calls) assert.match(c, /timeZone: ISRAEL_TZ/, c);
+  assert.match(src, /const ISRAEL_TZ = 'Asia\/Jerusalem'/);
+  // And what that gives for a winter class at 08:00 UTC:
+  const d = new Date('2026-12-15T08:00:00Z');
+  assert.equal(d.toLocaleTimeString('en-US', { timeZone: 'Asia/Jerusalem', hour: '2-digit', minute: '2-digit' }), '10:00 AM');
 });

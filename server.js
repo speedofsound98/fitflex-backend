@@ -28,6 +28,10 @@ const { registerGarmin } = require('./garmin');
 // Escape user-controlled text before putting it into email HTML. Without this,
 // a studio/user name or message could inject links/markup into emails that
 // arrive from FitFlex's own domain (phishing).
+// Emails and notifications show times as the studio and its clients see them. The server
+// runs in UTC on Render, so without this every time came out 2–3 hours early.
+const ISRAEL_TZ = 'Asia/Jerusalem';
+
 function esc(value) {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -453,8 +457,8 @@ async function sendEmail({ to, subject, html, icsContent }) {
 async function sendBookingConfirmation({ userEmail, userName, studioEmail, studioName, className, datetime, location, creditCost, bookingId, emailUser = true }) {
   const classDate = new Date(datetime);
   const classEnd = new Date(classDate.getTime() + 60 * 60 * 1000); // assume 1hr
-  const friendlyDate = classDate.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
-  const friendlyTime = classDate.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+  const friendlyDate = classDate.toLocaleDateString('en-US', { timeZone: ISRAEL_TZ, weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+  const friendlyTime = classDate.toLocaleTimeString('en-US', { timeZone: ISRAEL_TZ, hour: '2-digit', minute: '2-digit' });
 
   const icsContent = buildICS({
     uid: `booking-${bookingId}`,
@@ -506,8 +510,8 @@ async function sendBookingConfirmation({ userEmail, userName, studioEmail, studi
 // Cancellation email (sent to user + studio)
 async function sendCancellationNotice({ userEmail, userName, studioEmail, studioName, className, datetime, creditCost, emailUser = true }) {
   const classDate = new Date(datetime);
-  const friendlyDate = classDate.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
-  const friendlyTime = classDate.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+  const friendlyDate = classDate.toLocaleDateString('en-US', { timeZone: ISRAEL_TZ, weekday: 'long', month: 'long', day: 'numeric' });
+  const friendlyTime = classDate.toLocaleTimeString('en-US', { timeZone: ISRAEL_TZ, hour: '2-digit', minute: '2-digit' });
 
   const userHtml = `
     <div style="font-family:sans-serif;max-width:520px;margin:0 auto;color:#1a1a1a">
@@ -918,7 +922,7 @@ app.post('/api/book', requireUser, writeLimiter, async (req, res) => {
       recipientId: cls.studio_id,
       type: 'booking',
       title: `New booking: ${cls.name}`,
-      body: `${user.name} booked a spot in ${cls.name} on ${new Date(cls.datetime).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}.`,
+      body: `${user.name} booked a spot in ${cls.name} on ${new Date(cls.datetime).toLocaleDateString('en-US', { timeZone: ISRAEL_TZ, weekday: 'short', month: 'short', day: 'numeric' })}.`,
     });
 
     // Send confirmation emails (non-blocking)
@@ -1267,10 +1271,10 @@ app.post('/api/classes/:classId/message', requireAuth, writeLimiter, async (req,
     const bookedUsers = usersRes.rows;
     if (!bookedUsers.length) return res.json({ ok: true, sent: 0, message: 'No users booked for this class' });
 
-    const friendlyDate = new Date(cls.datetime).toLocaleDateString('en-US', {
+    const friendlyDate = new Date(cls.datetime).toLocaleDateString('en-US', { timeZone: ISRAEL_TZ,
       weekday: 'long', month: 'long', day: 'numeric'
     });
-    const friendlyTime = new Date(cls.datetime).toLocaleTimeString('en-US', {
+    const friendlyTime = new Date(cls.datetime).toLocaleTimeString('en-US', { timeZone: ISRAEL_TZ,
       hour: '2-digit', minute: '2-digit'
     });
 
@@ -1579,7 +1583,7 @@ app.post('/api/slots/:id/book', requireUser, writeLimiter, async (req, res) => {
 
     // Notify studio
     const userNameRes = await query('SELECT name FROM users WHERE id=$1', [userId]);
-    const friendlyTime = new Date(s.datetime).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const friendlyTime = new Date(s.datetime).toLocaleDateString('en-US', { timeZone: ISRAEL_TZ, weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     await createNotification({
       recipientType: 'studio',
       recipientId: s.studio_id,
@@ -1716,8 +1720,8 @@ app.post('/api/groups/:id/events', requireUser, async (req, res) => {
     );
     const groupInfo = await query('SELECT name FROM groups WHERE id=$1', [groupId]);
     const groupName = groupInfo.rows[0]?.name || 'your group';
-    const friendlyDate = new Date(datetime).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
-    const friendlyTime = new Date(datetime).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+    const friendlyDate = new Date(datetime).toLocaleDateString('en-US', { timeZone: ISRAEL_TZ, weekday: 'short', month: 'short', day: 'numeric' });
+    const friendlyTime = new Date(datetime).toLocaleTimeString('en-US', { timeZone: ISRAEL_TZ, hour: '2-digit', minute: '2-digit' });
 
     await Promise.all(members.rows.map(m =>
       createNotification({
@@ -3209,8 +3213,8 @@ async function sendEventReminders() {
     if (!r.rows.length) return;
     console.log(`[cron] Sending 24h event reminders for ${r.rows.length} attendee(s)`);
     await Promise.all(r.rows.map(row => {
-      const friendlyDate = new Date(row.datetime).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
-      const friendlyTime = new Date(row.datetime).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+      const friendlyDate = new Date(row.datetime).toLocaleDateString('en-US', { timeZone: ISRAEL_TZ, weekday: 'long', month: 'long', day: 'numeric' });
+      const friendlyTime = new Date(row.datetime).toLocaleTimeString('en-US', { timeZone: ISRAEL_TZ, hour: '2-digit', minute: '2-digit' });
       const html = `
         <div style="font-family:sans-serif;max-width:520px;margin:0 auto;color:#1a1a1a">
           <h2 style="color:#2563eb">Event reminder ⏰</h2>
@@ -3248,10 +3252,10 @@ async function sendClassReminders() {
     if (!r.rows.length) return;
     console.log(`[cron] Sending 24h reminders for ${r.rows.length} booking(s)`);
     await Promise.all(r.rows.map(row => {
-      const friendlyDate = new Date(row.datetime).toLocaleDateString('en-US', {
+      const friendlyDate = new Date(row.datetime).toLocaleDateString('en-US', { timeZone: ISRAEL_TZ,
         weekday: 'long', month: 'long', day: 'numeric'
       });
-      const friendlyTime = new Date(row.datetime).toLocaleTimeString('en-US', {
+      const friendlyTime = new Date(row.datetime).toLocaleTimeString('en-US', { timeZone: ISRAEL_TZ,
         hour: '2-digit', minute: '2-digit'
       });
       const html = `
