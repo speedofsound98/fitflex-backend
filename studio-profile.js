@@ -5,6 +5,8 @@
 //   service_details  JSONB  { shiatsu: { en: "Zen shiatsu", he: "שיאצו זן" } }
 //   languages        JSONB  [{ code: "he", level: "fluent" }, …]
 //   bring, bring_he, step_free, floor, floor_he, parking, parking_he, access_notes, access_notes_he, neighbourhood_he
+//   programs, programs_he  TEXT  programmes/funding accepted (e.g. Shikum.Me)
+//   geo_lat, geo_lng  exact location for directions and schema.org geo
 //   contact          JSONB  { whatsapp, show_whatsapp, show_phone, email, show_email }
 //                           Only what the studio switched on is public (PUBLIC_CONTACT_SQL).
 //
@@ -21,6 +23,7 @@ const LEVELS = ['fluent', 'conversational'];
 const TEXT_LIMITS = {
   bring: 300, bring_he: 300, access_notes: 300, access_notes_he: 300,
   parking: 160, parking_he: 160, floor: 60, floor_he: 60, neighbourhood_he: 60,
+  programs: 200, programs_he: 200, // programmes and funding the studio accepts clients through
 };
 
 // Public view of `contact`: only the parts the studio switched on. `phone` is the studio's
@@ -31,7 +34,8 @@ const PUBLIC_CONTACT_SQL = `jsonb_strip_nulls(jsonb_build_object(
   'phone', CASE WHEN contact->>'show_phone' = 'true' THEN phone END)) AS contact`;
 
 const PROFILE_PUBLIC_COLS = 'opening_hours, session_minutes, service_details, languages, bring, bring_he, ' +
-  'step_free, floor, floor_he, parking, parking_he, access_notes, access_notes_he, neighbourhood_he, ' + PUBLIC_CONTACT_SQL;
+  'step_free, floor, floor_he, parking, parking_he, access_notes, access_notes_he, neighbourhood_he, ' +
+  'programs, programs_he, geo_lat, geo_lng, ' + PUBLIC_CONTACT_SQL;
 
 const TIME = /^([01]\d|2[0-3]):([0-5]\d)$|^24:00$/;
 const toMin = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
@@ -180,6 +184,19 @@ function cleanProfileFields(body) {
     }
     fields.languages = out.length ? JSON.stringify(out) : null;
   }
+  // The studio's exact spot, for directions and for Google: { lat, lng } or null.
+  if ('geo' in body) {
+    const g = body.geo;
+    if (g === null) { fields.geo_lat = null; fields.geo_lng = null; } else {
+      const lat = g && Number(g.lat);
+      const lng = g && Number(g.lng);
+      if (typeof g !== 'object' || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+        return { error: 'Map location: use two numbers, e.g. 31.7607, 35.2197' };
+      }
+      fields.geo_lat = Math.round(lat * 1e6) / 1e6;
+      fields.geo_lng = Math.round(lng * 1e6) / 1e6;
+    }
+  }
   if ('contact' in body) {
     const r = cleanContact(body.contact);
     if (r.error) return { error: r.error };
@@ -288,6 +305,10 @@ function registerStudioProfile({ query, sendEmail, esc, siteUrl }) {
       'ALTER TABLE studios ADD COLUMN IF NOT EXISTS access_notes_he TEXT',
       'ALTER TABLE studios ADD COLUMN IF NOT EXISTS neighbourhood_he TEXT',
       'ALTER TABLE studios ADD COLUMN IF NOT EXISTS contact JSONB',
+      'ALTER TABLE studios ADD COLUMN IF NOT EXISTS programs TEXT',
+      'ALTER TABLE studios ADD COLUMN IF NOT EXISTS programs_he TEXT',
+      'ALTER TABLE studios ADD COLUMN IF NOT EXISTS geo_lat DOUBLE PRECISION',
+      'ALTER TABLE studios ADD COLUMN IF NOT EXISTS geo_lng DOUBLE PRECISION',
       'ALTER TABLE slot_bookings ADD COLUMN IF NOT EXISTS lang TEXT',
       'ALTER TABLE slot_bookings ADD COLUMN IF NOT EXISTS reminder_sent_at TIMESTAMPTZ',
     ]) await query(sql);
