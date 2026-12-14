@@ -605,12 +605,18 @@ app.get('/api/studios/:studioId/classes', async (req, res) => {
   const studioId = Number(req.params.studioId);
   if (!Number.isInteger(studioId)) return res.status(400).json({ error: 'Invalid studio id' });
   try {
+    // booked_count lets the calendar show a full class; my_booking_id (only for the signed-in
+    // member, from the session) lets them cancel their own booking from the calendar.
+    const viewer = optionalAuth(req);
+    const me = viewer?.role === 'user' ? viewer.id : null;
     const r = await query(
-      `SELECT c.id, c.name, c.datetime, c.sport_type, c.credit_cost, c.capacity
-         FROM classes c
-        WHERE c.studio_id = $1
-        ORDER BY c.datetime DESC`,
-      [studioId]
+      'SELECT c.id, c.name, c.datetime, c.sport_type, c.credit_cost, c.capacity, ' +
+      '       (SELECT COUNT(*)::int FROM bookings b WHERE b.class_id = c.id) AS booked_count, ' +
+      '       (SELECT b.id FROM bookings b WHERE b.class_id = c.id AND b.user_id = $2) AS my_booking_id ' +
+      '  FROM classes c ' +
+      ' WHERE c.studio_id = $1 ' +
+      ' ORDER BY c.datetime DESC',
+      [studioId, me]
     );
     res.json({ classes: r.rows });
   } catch (e) {

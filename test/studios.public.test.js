@@ -168,3 +168,17 @@ test('GET /api/health answers without the database', async () => {
   assert.deepEqual(r.body, { ok: true });
   assert.equal(r.headers['cache-control'], 'no-store');
 });
+
+test('class list: booked count for everyone, own booking only for that member', async () => {
+  const u1 = (await pool.query(`INSERT INTO users (name, email, password, credits) VALUES ('A', 'a-cls@test.dev', 'x', 5) RETURNING id`)).rows[0].id;
+  const u2 = (await pool.query(`INSERT INTO users (name, email, password, credits) VALUES ('B', 'b-cls@test.dev', 'x', 5) RETURNING id`)).rows[0].id;
+  const cls = (await pool.query(`INSERT INTO classes (studio_id, name, datetime, sport_type, credit_cost, capacity)
+                                 VALUES ($1, 'שיאצו', now() + interval '2 days', 'Shiatsu', 0, 1) RETURNING id`, [laurence])).rows[0].id;
+  const b = (await pool.query('INSERT INTO bookings (user_id, class_id, payment_status) VALUES ($1,$2,$3) RETURNING id', [u1, cls, 'paid'])).rows[0].id;
+  const find = (r) => r.body.classes.find(c => c.id === cls);
+  const anon = await request(app).get(`/api/studios/${laurence}/classes`);
+  assert.equal(find(anon).booked_count, 1);
+  assert.equal(find(anon).my_booking_id, null);
+  assert.equal(find(await request(app).get(`/api/studios/${laurence}/classes`).set(auth(u1, 'user'))).my_booking_id, b);
+  assert.equal(find(await request(app).get(`/api/studios/${laurence}/classes`).set(auth(u2, 'user'))).my_booking_id, null);
+});
