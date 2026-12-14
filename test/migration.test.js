@@ -82,7 +82,7 @@ const newObjectsPresent = async () => {
   if (sc.rows[0].n !== STUDIO_COLS.length) return false;
   return (await db.query('SELECT count(*)::int AS n FROM studios WHERE slug IS NULL')).rows[0].n === 0;
 };
-const STUDIO_COLS = ['slug', 'name_he', 'tagline_he', 'about_he', 'location_he', 'services', 'updated_at'];
+const STUDIO_COLS = ['slug', 'name_he', 'tagline_he', 'about_he', 'location_he', 'city_he', 'services', 'updated_at'];
 
 // Starts `node server.js` as Render would, waits until it serves and its migrations have settled, then stops it.
 async function boot(label, { expectNew = true } = {}) {
@@ -242,7 +242,7 @@ test('first production start: no startup errors, the new tables exist, existing 
   assert.deepEqual(removed, [], 'pre-existing schema objects changed');
   const added = now.filter((x) => !preSchema.includes(x));
   for (const x of added) {
-    assert.match(x, /run_routes|run_activities|garmin_|users\.running_prefs|studio_slug_history|uq_studios_slug|studios\.(slug|name_he|tagline_he|about_he|location_he|services|updated_at) /, `unexpected schema change: ${x}`);
+    assert.match(x, /run_routes|run_activities|garmin_|users\.running_prefs|studio_slug_history|uq_studios_slug|studios\.(slug|name_he|tagline_he|about_he|location_he|city_he|services|updated_at) /, `unexpected schema change: ${x}`);
   }
   // Every existing studio got a unique, name-based page address
   const slugs = (await db.query('SELECT slug FROM studios')).rows.map(r => r.slug);

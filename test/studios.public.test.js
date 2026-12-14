@@ -90,12 +90,13 @@ test('the studio sets Hebrew text and services; validation rejects bad input', a
   const s = auth(laurence, 'studio');
   const ok = await request(app).patch(`/api/studios/${laurence}`).set(s).send({
     name_he: '  לורנס ברמן ', tagline_he: 'שיאצו בלב ירושלים', location_he: 'אפרים 2, ירושלים',
-    services: ['shiatsu', 'massage', 'shiatsu'], city: 'Jerusalem',
+    services: ['shiatsu', 'massage', 'shiatsu'], city: 'Jerusalem', city_he: 'ירושלים',
   });
   assert.equal(ok.status, 200, JSON.stringify(ok.body));
   assert.equal(ok.body.studio.name_he, 'לורנס ברמן');
   assert.deepEqual(ok.body.studio.services, ['shiatsu', 'massage']);
   assert.equal(ok.body.studio.city, 'Jerusalem');
+  assert.equal(ok.body.studio.city_he, 'ירושלים');
 
   const cleared = await request(app).patch(`/api/studios/${laurence}`).set(s).send({ tagline_he: '' });
   assert.equal(cleared.body.studio.tagline_he, null);

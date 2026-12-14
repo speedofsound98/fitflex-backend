@@ -3,7 +3,7 @@
 // - Name-based addresses: /studios/laurence-berman instead of /studios/2. The studio
 //   can change its slug; old slugs (and old numeric ids) keep resolving, so links and
 //   search results never break.
-// - Hebrew versions of the public text (name_he, tagline_he, about_he, location_he),
+// - Hebrew versions of the public text (name_he, tagline_he, about_he, location_he, city_he),
 //   set by the studio. The Hebrew page falls back to the English text when empty.
 // - services: what the studio offers, from a fixed list, so page titles and the
 //   machine-readable business data say "Shiatsu" / "שיאצו" correctly.
@@ -20,7 +20,7 @@ const SERVICES = [
   'martial-arts', 'dance', 'swimming', 'running',
 ];
 
-const PUBLIC_COLS = 'id, slug, name, name_he, city, neighbourhood, location, location_he, about, about_he, ' +
+const PUBLIC_COLS = 'id, slug, name, name_he, city, city_he, neighbourhood, location, location_he, about, about_he, ' +
   'phone, website, instagram, verified, accepts_enquiries, offers_appointments, opening_hour, closing_hour, ' +
   'tagline, tagline_he, cover_color, cover_photo, services, updated_at';
 
@@ -30,7 +30,7 @@ const SELECT_BY_SLUG = 'SELECT ' + PUBLIC_COLS + ' FROM studios WHERE slug=$1';
 const SELECT_BY_OLD_SLUG = 'SELECT ' + PUBLIC_COLS +
   ' FROM studios WHERE id=(SELECT studio_id FROM studio_slug_history WHERE slug=$1)';
 
-const TEXT_LIMITS = { name_he: 80, tagline_he: 140, about_he: 3000, location_he: 160 };
+const TEXT_LIMITS = { name_he: 80, tagline_he: 140, about_he: 3000, location_he: 160, city_he: 60 };
 
 function slugify(name) {
   return String(name || '')
@@ -138,6 +138,7 @@ function registerStudioPublic(app, { query }) {
     await query('ALTER TABLE studios ADD COLUMN IF NOT EXISTS tagline_he TEXT');
     await query('ALTER TABLE studios ADD COLUMN IF NOT EXISTS about_he TEXT');
     await query('ALTER TABLE studios ADD COLUMN IF NOT EXISTS location_he TEXT');
+    await query('ALTER TABLE studios ADD COLUMN IF NOT EXISTS city_he TEXT');
     await query(`ALTER TABLE studios ADD COLUMN IF NOT EXISTS services TEXT[] NOT NULL DEFAULT '{}'`);
     await query('ALTER TABLE studios ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now()');
     await query(`CREATE TABLE IF NOT EXISTS studio_slug_history (

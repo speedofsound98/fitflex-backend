@@ -581,7 +581,7 @@ const studioReady = studioPublic.ready.catch(e => console.error('[migrate] studi
 app.get('/api/studios', async (req, res) => {
   try {
     const r = await query(
-      `SELECT id, slug, name, name_he, city, neighbourhood, location, location_he, about, about_he, services,
+      `SELECT id, slug, name, name_he, city, city_he, neighbourhood, location, location_he, about, about_he, services,
               verified, offers_appointments, opening_hour, closing_hour
          FROM studios
         ORDER BY verified DESC, name ASC`
