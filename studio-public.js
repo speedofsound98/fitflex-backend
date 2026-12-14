@@ -22,8 +22,12 @@ const SERVICES = [
   'martial-arts', 'dance', 'swimming', 'running',
 ];
 
+// Page themes a studio can choose (null = FitFlex's classic look). Kept in step with the
+// frontend's src/utils/pageThemes.js.
+const PAGE_THEMES = ['calm'];
+
 const PUBLIC_COLS = 'id, slug, name, name_he, city, city_he, neighbourhood, location, location_he, about, about_he, ' +
-  'phone, website, instagram, verified, gender_he, accepts_enquiries, offers_appointments, opening_hour, closing_hour, ' +
+  'phone, website, instagram, verified, gender_he, page_theme, accepts_enquiries, offers_appointments, opening_hour, closing_hour, ' +
   'tagline, tagline_he, cover_color, cover_photo, services, updated_at, ' + PROFILE_PUBLIC_COLS;
 
 // Max lengths for the new free-text fields. Empty string clears the field.
@@ -63,6 +67,12 @@ function cleanPublicFields(body) {
     fields[k] = t || null;
   }
   // Hebrew grammatical gender for words about the studio (מאומת / מאומתת): 'f', 'm' or null.
+  // The look of the studio's page: FitFlex's own ('classic') or one of the page themes.
+  if ('page_theme' in body) {
+    const th = body.page_theme === '' || body.page_theme === 'classic' ? null : body.page_theme;
+    if (th !== null && !PAGE_THEMES.includes(th)) return { error: `page_theme must be one of: classic, ${PAGE_THEMES.join(', ')}` };
+    fields.page_theme = th;
+  }
   if ('gender_he' in body) {
     const g = body.gender_he === '' ? null : body.gender_he;
     if (g !== null && g !== 'f' && g !== 'm') return { error: "gender_he must be 'f', 'm' or empty" };
@@ -149,6 +159,7 @@ function registerStudioPublic(app, { query }) {
     await query('ALTER TABLE studios ADD COLUMN IF NOT EXISTS city_he TEXT');
     await query(`ALTER TABLE studios ADD COLUMN IF NOT EXISTS gender_he TEXT
                    CONSTRAINT studios_gender_he_check CHECK (gender_he IN ('f','m'))`);
+    await query('ALTER TABLE studios ADD COLUMN IF NOT EXISTS page_theme TEXT');
     await query(`ALTER TABLE studios ADD COLUMN IF NOT EXISTS services TEXT[] NOT NULL DEFAULT '{}'`);
     await query('ALTER TABLE studios ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now()');
     await query(`CREATE TABLE IF NOT EXISTS studio_slug_history (
@@ -197,4 +208,4 @@ function registerStudioPublic(app, { query }) {
   return { ready, assignSlug, changeSlug };
 }
 
-module.exports = { registerStudioPublic, cleanPublicFields, slugify, validSlug, SERVICES, PUBLIC_COLS, SELECT_BY_ID };
+module.exports = { registerStudioPublic, cleanPublicFields, slugify, validSlug, SERVICES, PAGE_THEMES, PUBLIC_COLS, SELECT_BY_ID };
