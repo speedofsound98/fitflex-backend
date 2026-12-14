@@ -397,3 +397,12 @@ test('studio gender_he: saved by the studio, validated, and public', async () =>
   assert.equal((await request(app).patch(`/api/studios/${laurence}`).set('Authorization', tok).send({ gender_he: '' })).body.studio.gender_he, null);
   await request(app).patch(`/api/studios/${laurence}`).set('Authorization', tok).send({ gender_he: 'f' });
 });
+
+test('a post written straight into the database is still cleaned when read', async () => {
+  await pool.query(`INSERT INTO blog_posts (title, slug, content, status, published_at, lang)
+                    VALUES ('Raw', 'raw-db-post', '<p>ok</p><script>alert(1)</script><img src=x onerror=alert(1)>', 'published', now(), 'en')`);
+  const r = await request(app).get('/api/blog/raw-db-post');
+  assert.equal(r.status, 200);
+  assert.match(r.body.post.content, /<p>ok<\/p>/);
+  assert.doesNotMatch(r.body.post.content, /script|onerror/);
+});

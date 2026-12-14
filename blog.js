@@ -269,7 +269,11 @@ function registerBlog(app, { query, requireAdmin, requireAuth, writeLimiter }) {
       const r = await query(`${POST_SELECT} WHERE p.slug = $1 AND p.status = 'published'`, [slug]);
       if (!r.rows.length) return res.status(404).json({ error: 'Post not found' });
       res.set('Cache-Control', 'public, max-age=60');
-      res.json({ post: shapePost(r.rows[0]) });
+      // Cleaned again on the way out too: covers posts saved before the sanitiser or edited in the
+      // database, since the page and the crawler HTML put this content in as HTML.
+      const post = shapePost(r.rows[0]);
+      post.content = cleanBlogHtml(post.content);
+      res.json({ post });
     } catch {
       res.status(500).json({ error: 'Server error' });
     }
