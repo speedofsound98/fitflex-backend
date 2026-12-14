@@ -182,3 +182,16 @@ test('class list: booked count for everyone, own booking only for that member', 
   assert.equal(find(await request(app).get(`/api/studios/${laurence}/classes`).set(auth(u1, 'user'))).my_booking_id, b);
   assert.equal(find(await request(app).get(`/api/studios/${laurence}/classes`).set(auth(u2, 'user'))).my_booking_id, null);
 });
+
+test('page theme: a studio picks calm or classic; anything else is refused', async () => {
+  const set = (page_theme) => request(app).patch(`/api/studios/${laurence}`).set(auth(laurence, 'studio')).send({ page_theme });
+  let r = await set('calm');
+  assert.equal(r.status, 200);
+  assert.equal(r.body.studio.page_theme, 'calm');
+  assert.equal((await request(app).get('/api/studio-pages/laurence-berman')).body.studio.page_theme, 'calm');
+  assert.equal((await set('neon')).status, 400);
+  assert.equal((await set('<script>')).status, 400);
+  r = await set('classic');
+  assert.equal(r.status, 200);
+  assert.equal(r.body.studio.page_theme, null);
+});
