@@ -89,7 +89,7 @@ function normalisePhone(v) {
   return s;
 }
 
-const EMAIL = /^[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[a-z]{2,}$/i;
+const EMAIL = /^[^\s@<>()",;:?&#/%=]+@[^\s@<>()",;:?&#/%=]+\.[a-z]{2,}$/i; // no ? & # / % =: they would change a mailto: link
 
 function cleanContact(v) {
   if (v === null) return { contact: null };

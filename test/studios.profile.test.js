@@ -347,3 +347,11 @@ test('every date the server writes into an email or notification is in Israel ti
   const d = new Date('2026-12-15T08:00:00Z');
   assert.equal(d.toLocaleTimeString('en-US', { timeZone: 'Asia/Jerusalem', hour: '2-digit', minute: '2-digit' }), '10:00 AM');
 });
+
+test('contact email cannot carry extra mailto parameters', async () => {
+  const { cleanProfileFields } = require('../studio-profile');
+  for (const email of ['me@x.com?cc=other.com', 'me@x.com&bcc=a.com', 'me@x.com#x.com', 'me%40x@y.com']) {
+    assert.ok(cleanProfileFields({ contact: { email, show_email: true } }).error, email);
+  }
+  assert.ok(!cleanProfileFields({ contact: { email: 'laurence.b+fitflex@example.co.il', show_email: true } }).error);
+});
