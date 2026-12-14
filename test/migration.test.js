@@ -4,7 +4,8 @@
 //    (creates everything main already has: nutrition, blog, credits_paid columns, …), then remove exactly
 //    the objects this launch adds (run_routes, run_activities, garmin_*, users.running_prefs) and the
 //    studio-page objects (studios.slug and the Hebrew/services columns, studio_slug_history) and the
-//    studio-profile columns (studios.opening_hours … contact, slot_bookings.lang/reminder_sent_at).
+//    studio-profile columns (studios.opening_hours … contact, slot_bookings.lang/reminder_sent_at) and the
+//    bilingual-blog objects (blog_posts.lang/translation_of/studio_id/updated_at and their indexes).
 // 2. Fill it with realistic existing data.
 // 3. Start `node server.js` twice in a row with NODE_ENV=production and Render's env vars (dummy values,
 //    from DEPLOY_WORKFLOW.md "Part 4"). Check: no startup errors, the new tables exist, existing rows and
@@ -83,13 +84,20 @@ const newObjectsPresent = async () => {
   if (sc.rows[0].n !== STUDIO_COLS.length + PROFILE_COLS.length) return false;
   const bc = await db.query(`SELECT count(*)::int AS n FROM information_schema.columns WHERE table_name='slot_bookings' AND column_name = ANY($1)`, [SLOT_BOOKING_COLS]);
   if (bc.rows[0].n !== SLOT_BOOKING_COLS.length) return false;
+  const pc = await db.query(`SELECT count(*)::int AS n FROM information_schema.columns WHERE table_name='blog_posts' AND column_name = ANY($1)`, [BLOG_COLS]);
+  const pi = await db.query(`SELECT count(*)::int AS n FROM pg_indexes WHERE schemaname='public' AND indexname = ANY($1)`, [BLOG_INDEXES]);
+  if (pc.rows[0].n !== BLOG_COLS.length || pi.rows[0].n !== BLOG_INDEXES.length) return false;
   return (await db.query('SELECT count(*)::int AS n FROM studios WHERE slug IS NULL')).rows[0].n === 0;
 };
-const STUDIO_COLS = ['slug', 'name_he', 'tagline_he', 'about_he', 'location_he', 'city_he', 'services', 'updated_at'];
+const STUDIO_COLS = ['slug', 'name_he', 'tagline_he', 'about_he', 'location_he', 'city_he', 'gender_he', 'services', 'updated_at'];
 // Studio profile 2.0 (studio-profile.js)
 const PROFILE_COLS = ['opening_hours', 'session_minutes', 'service_details', 'languages', 'bring', 'bring_he', 'step_free',
   'floor', 'floor_he', 'parking', 'parking_he', 'access_notes', 'access_notes_he', 'neighbourhood_he', 'contact'];
 const SLOT_BOOKING_COLS = ['lang', 'reminder_sent_at'];
+// Bilingual blog (blog.js): new columns on blog_posts (dropping them also drops their indexes,
+// the lang CHECK and the two foreign keys).
+const BLOG_COLS = ['lang', 'translation_of', 'studio_id', 'updated_at'];
+const BLOG_INDEXES = ['uq_blog_posts_translation_of', 'idx_blog_posts_studio'];
 
 // Starts `node server.js` as Render would, waits until it serves and its migrations have settled, then stops it.
 async function boot(label, { expectNew = true } = {}) {
@@ -183,6 +191,10 @@ async function seed() {
            SELECT 'user', 1 + g % 300, 'studio', 1 + g % 25, 'Hello '||g FROM generate_series(1,400) g`);
   await q(`INSERT INTO nutrition_entries (user_id, entry_date, name, protein, carbs, fat, calories)
            SELECT 1 + g % 300, current_date - (g % 60), 'Meal '||g, 20.5, 50, 10, 450 FROM generate_series(1,1500) g`);
+  await q(`INSERT INTO blog_posts (title, slug, content, excerpt, status, published_at)
+           SELECT 'Post '||g, 'post-'||g, '<p>Body '||g||'</p>', 'Excerpt '||g,
+                  CASE WHEN g % 5 = 0 THEN 'draft' ELSE 'published' END,
+                  CASE WHEN g % 5 = 0 THEN NULL ELSE now() - g * interval '1 day' END FROM generate_series(1,40) g`);
   await q(`INSERT INTO nutrition_water (user_id, entry_date, ml)
            SELECT 1 + g % 300, current_date - (g / 300), 250 * (1 + g % 8) FROM generate_series(1,600) g`);
 }
@@ -216,6 +228,7 @@ test('setup: a production-like DB (today\'s schema, none of the launch objects, 
   await db.query('DROP TABLE studio_slug_history');
   await db.query(`ALTER TABLE studios ${[...STUDIO_COLS, ...PROFILE_COLS].map(c => `DROP COLUMN ${c}`).join(', ')}`);
   await db.query(`ALTER TABLE slot_bookings ${SLOT_BOOKING_COLS.map(c => `DROP COLUMN ${c}`).join(', ')}`);
+  await db.query(`ALTER TABLE blog_posts ${BLOG_COLS.map(c => `DROP COLUMN ${c}`).join(', ')}`);
   assert.equal(await newObjectsPresent(), false);
   await seed();
   preCols = await columnsOf();
@@ -250,12 +263,16 @@ test('first production start: no startup errors, the new tables exist, existing 
   assert.deepEqual(removed, [], 'pre-existing schema objects changed');
   const added = now.filter((x) => !preSchema.includes(x));
   for (const x of added) {
-    assert.match(x, /run_routes|run_activities|garmin_|users\.running_prefs|studio_slug_history|uq_studios_slug|studios\.(slug|name_he|tagline_he|about_he|location_he|city_he|services|updated_at|opening_hours|session_minutes|service_details|languages|bring|bring_he|step_free|floor|floor_he|parking|parking_he|access_notes|access_notes_he|neighbourhood_he|contact) |slot_bookings\.(lang|reminder_sent_at) /, `unexpected schema change: ${x}`);
+    assert.match(x, /run_routes|run_activities|garmin_|users\.running_prefs|studio_slug_history|uq_studios_slug|studios\.(slug|name_he|tagline_he|about_he|location_he|city_he|gender_he|services|updated_at|opening_hours|session_minutes|service_details|languages|bring|bring_he|step_free|floor|floor_he|parking|parking_he|access_notes|access_notes_he|neighbourhood_he|contact) |studios studios_gender_he_check |slot_bookings\.(lang|reminder_sent_at) |blog_posts\.(lang|translation_of|studio_id|updated_at) |uq_blog_posts_translation_of|idx_blog_posts_studio|blog_posts blog_posts_(lang_check|translation_of_fkey|studio_id_fkey) /, `unexpected schema change: ${x}`);
   }
   // Every existing studio got a unique, name-based page address
   const slugs = (await db.query('SELECT slug FROM studios')).rows.map(r => r.slug);
   assert.equal(new Set(slugs).size, slugs.length);
   for (const sl of slugs) assert.ok(validSlug(sl), sl);
+  // Existing blog posts all became English, unlinked
+  const bp = await db.query(`SELECT count(*)::int AS n, count(*) FILTER (WHERE lang='en' AND translation_of IS NULL AND studio_id IS NULL)::int AS en
+                               FROM blog_posts`);
+  assert.deepEqual(bp.rows[0], { n: 40, en: 40 });
   // users got running_prefs = NULL, nothing else
   assert.equal((await db.query('SELECT count(*)::int AS n FROM users WHERE running_prefs IS NOT NULL')).rows[0].n, 0);
 });

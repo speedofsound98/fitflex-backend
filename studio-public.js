@@ -23,7 +23,7 @@ const SERVICES = [
 ];
 
 const PUBLIC_COLS = 'id, slug, name, name_he, city, city_he, neighbourhood, location, location_he, about, about_he, ' +
-  'phone, website, instagram, verified, accepts_enquiries, offers_appointments, opening_hour, closing_hour, ' +
+  'phone, website, instagram, verified, gender_he, accepts_enquiries, offers_appointments, opening_hour, closing_hour, ' +
   'tagline, tagline_he, cover_color, cover_photo, services, updated_at, ' + PROFILE_PUBLIC_COLS;
 
 // Max lengths for the new free-text fields. Empty string clears the field.
@@ -61,6 +61,12 @@ function cleanPublicFields(body) {
     const t = (v || '').trim();
     if (t.length > max) return { error: `${k} is too long (max ${max} characters)` };
     fields[k] = t || null;
+  }
+  // Hebrew grammatical gender for words about the studio (מאומת / מאומתת): 'f', 'm' or null.
+  if ('gender_he' in body) {
+    const g = body.gender_he === '' ? null : body.gender_he;
+    if (g !== null && g !== 'f' && g !== 'm') return { error: "gender_he must be 'f', 'm' or empty" };
+    fields.gender_he = g;
   }
   if ('services' in body) {
     const s = body.services;
@@ -141,6 +147,8 @@ function registerStudioPublic(app, { query }) {
     await query('ALTER TABLE studios ADD COLUMN IF NOT EXISTS about_he TEXT');
     await query('ALTER TABLE studios ADD COLUMN IF NOT EXISTS location_he TEXT');
     await query('ALTER TABLE studios ADD COLUMN IF NOT EXISTS city_he TEXT');
+    await query(`ALTER TABLE studios ADD COLUMN IF NOT EXISTS gender_he TEXT
+                   CONSTRAINT studios_gender_he_check CHECK (gender_he IN ('f','m'))`);
     await query(`ALTER TABLE studios ADD COLUMN IF NOT EXISTS services TEXT[] NOT NULL DEFAULT '{}'`);
     await query('ALTER TABLE studios ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now()');
     await query(`CREATE TABLE IF NOT EXISTS studio_slug_history (
