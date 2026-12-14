@@ -355,3 +355,15 @@ test('contact email cannot carry extra mailto parameters', async () => {
   }
   assert.ok(!cleanProfileFields({ contact: { email: 'laurence.b+fitflex@example.co.il', show_email: true } }).error);
 });
+
+test('programs and map location', async () => {
+  const { cleanProfileFields } = require('../studio-profile');
+  const ok = cleanProfileFields({ programs: 'Shikum.Me, Amit', programs_he: 'שיקום.מי, תוכנית עמית', geo: { lat: 31.760706, lng: '35.2197243' } });
+  assert.equal(ok.error, undefined);
+  assert.equal(ok.fields.programs_he, 'שיקום.מי, תוכנית עמית');
+  assert.equal(ok.fields.geo_lat, 31.760706);
+  assert.equal(ok.fields.geo_lng, 35.219724);
+  assert.deepEqual(cleanProfileFields({ geo: null }).fields, { geo_lat: null, geo_lng: null });
+  for (const geo of [{ lat: 'x', lng: 1 }, { lat: 95, lng: 1 }, 'here', { lat: 1 }]) assert.ok(cleanProfileFields({ geo }).error, JSON.stringify(geo));
+  assert.ok(cleanProfileFields({ programs: 'x'.repeat(201) }).error);
+});
