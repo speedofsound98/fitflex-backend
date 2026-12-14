@@ -22,11 +22,16 @@ const sanitizeHtml = require('sanitize-html');
 const helmet = require('helmet');
 const { registerRunning } = require('./running');
 const { registerStudioPublic, cleanPublicFields, SELECT_BY_ID: STUDIO_PUBLIC_BY_ID } = require('./studio-public');
+const { registerStudioProfile, cleanProfileFields, bookingLang } = require('./studio-profile');
 const { registerGarmin } = require('./garmin');
 
 // Escape user-controlled text before putting it into email HTML. Without this,
 // a studio/user name or message could inject links/markup into emails that
 // arrive from FitFlex's own domain (phishing).
+// Emails and notifications show times as the studio and its clients see them. The server
+// runs in UTC on Render, so without this every time came out 2–3 hours early.
+const ISRAEL_TZ = 'Asia/Jerusalem';
+
 function esc(value) {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -452,8 +457,8 @@ async function sendEmail({ to, subject, html, icsContent }) {
 async function sendBookingConfirmation({ userEmail, userName, studioEmail, studioName, className, datetime, location, creditCost, bookingId, emailUser = true }) {
   const classDate = new Date(datetime);
   const classEnd = new Date(classDate.getTime() + 60 * 60 * 1000); // assume 1hr
-  const friendlyDate = classDate.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
-  const friendlyTime = classDate.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+  const friendlyDate = classDate.toLocaleDateString('en-US', { timeZone: ISRAEL_TZ, weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+  const friendlyTime = classDate.toLocaleTimeString('en-US', { timeZone: ISRAEL_TZ, hour: '2-digit', minute: '2-digit' });
 
   const icsContent = buildICS({
     uid: `booking-${bookingId}`,
@@ -505,8 +510,8 @@ async function sendBookingConfirmation({ userEmail, userName, studioEmail, studi
 // Cancellation email (sent to user + studio)
 async function sendCancellationNotice({ userEmail, userName, studioEmail, studioName, className, datetime, creditCost, emailUser = true }) {
   const classDate = new Date(datetime);
-  const friendlyDate = classDate.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
-  const friendlyTime = classDate.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+  const friendlyDate = classDate.toLocaleDateString('en-US', { timeZone: ISRAEL_TZ, weekday: 'long', month: 'long', day: 'numeric' });
+  const friendlyTime = classDate.toLocaleTimeString('en-US', { timeZone: ISRAEL_TZ, hour: '2-digit', minute: '2-digit' });
 
   const userHtml = `
     <div style="font-family:sans-serif;max-width:520px;margin:0 auto;color:#1a1a1a">
@@ -575,7 +580,21 @@ app.get('/api/classes', async (req, res) => {
 
 // Name-based studio pages, Hebrew fields, services (studio-public.js).
 const studioPublic = registerStudioPublic(app, { query });
-const studioReady = studioPublic.ready.catch(e => console.error('[migrate] studio pages error:', e.message));
+// Hours, sessions, languages, access, contact buttons, appointment emails (studio-profile.js).
+const studioProfile = registerStudioProfile({
+  query, sendEmail, esc, siteUrl: process.env.FRONTEND_URL || 'https://fitflex.nadavhardof.com',
+});
+const studioReady = Promise.all([
+  studioPublic.ready.catch(e => console.error('[migrate] studio pages error:', e.message)),
+  studioProfile.ready.catch(e => console.error('[migrate] studio profile error:', e.message)),
+]);
+// The studio's own view of its contact settings (the public page only gets what is switched on).
+async function withContactSettings(studio, req) {
+  const viewer = optionalAuth(req);
+  if (!studio || viewer?.role !== 'studio' || viewer.id !== studio.id) return studio;
+  const r = await query('SELECT contact FROM studios WHERE id=$1', [studio.id]);
+  return { ...studio, contact_settings: r.rows[0]?.contact || null };
+}
 
 // GET /api/health — for an uptime monitor. Never touches the database, so pinging it
 // every few minutes keeps the server awake without keeping the database awake.
@@ -609,7 +628,7 @@ app.get('/api/studios/:studioId', async (req, res) => {
       [studioId]
     );
     if (!r.rows.length) return res.status(404).json({ error: 'Studio not found' });
-    res.json({ studio: r.rows[0] });
+    res.json({ studio: await withContactSettings(r.rows[0], req) });
   } catch (e) {
     res.status(500).json({ error: 'Server error' });
   }
@@ -903,7 +922,7 @@ app.post('/api/book', requireUser, writeLimiter, async (req, res) => {
       recipientId: cls.studio_id,
       type: 'booking',
       title: `New booking: ${cls.name}`,
-      body: `${user.name} booked a spot in ${cls.name} on ${new Date(cls.datetime).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}.`,
+      body: `${user.name} booked a spot in ${cls.name} on ${new Date(cls.datetime).toLocaleDateString('en-US', { timeZone: ISRAEL_TZ, weekday: 'short', month: 'short', day: 'numeric' })}.`,
     });
 
     // Send confirmation emails (non-blocking)
@@ -1011,6 +1030,15 @@ app.patch('/api/studios/:studioId', requireAuth, async (req, res) => {
   if (pub.error) return res.status(400).json({ error: pub.error });
   const { slug, ...pubFields } = pub.fields;
   for (const [k, v] of Object.entries(pubFields)) { fields.push(`${k}=$${idx++}`); values.push(v); }
+  // Hours, sessions, languages, access, contact (validated in studio-profile.js). Weekly hours
+  // also set opening_hour/closing_hour for the appointment calendar, overriding any sent here.
+  const prof = cleanProfileFields(req.body || {});
+  if (prof.error) return res.status(400).json({ error: prof.error });
+  for (const [k, v] of Object.entries(prof.fields)) {
+    const at = fields.findIndex(f => f.startsWith(`${k}=`));
+    if (at >= 0) { values[at] = v; continue; }
+    fields.push(`${k}=$${idx++}`); values.push(v);
+  }
   if (!fields.length && !slug) return res.status(400).json({ error: 'No valid fields to update' });
   try {
     if (slug) {
@@ -1023,7 +1051,7 @@ app.patch('/api/studios/:studioId', requireAuth, async (req, res) => {
       [...values, studioId]
     );
     if (!r.rows.length) return res.status(404).json({ error: 'Studio not found' });
-    res.json({ studio: (await query(STUDIO_PUBLIC_BY_ID, [studioId])).rows[0] });
+    res.json({ studio: await withContactSettings((await query(STUDIO_PUBLIC_BY_ID, [studioId])).rows[0], req) });
   } catch (e) {
     res.status(500).json({ error: 'Server error' });
   }
@@ -1243,10 +1271,10 @@ app.post('/api/classes/:classId/message', requireAuth, writeLimiter, async (req,
     const bookedUsers = usersRes.rows;
     if (!bookedUsers.length) return res.json({ ok: true, sent: 0, message: 'No users booked for this class' });
 
-    const friendlyDate = new Date(cls.datetime).toLocaleDateString('en-US', {
+    const friendlyDate = new Date(cls.datetime).toLocaleDateString('en-US', { timeZone: ISRAEL_TZ,
       weekday: 'long', month: 'long', day: 'numeric'
     });
-    const friendlyTime = new Date(cls.datetime).toLocaleTimeString('en-US', {
+    const friendlyTime = new Date(cls.datetime).toLocaleTimeString('en-US', { timeZone: ISRAEL_TZ,
       hour: '2-digit', minute: '2-digit'
     });
 
@@ -1497,7 +1525,7 @@ app.post('/api/studios/:id/slots', requireAuth, async (req, res) => {
       `INSERT INTO appointment_slots (studio_id, datetime, duration_minutes, capacity, credit_cost, notes)
        VALUES ($1,$2,$3,$4,$5,$6)
        RETURNING *`,
-      [studioId, new Date(datetime), duration_minutes || 60, cap ?? 1, creditCost, notes || null]
+      [studioId, new Date(datetime), duration_minutes || await studioProfile.defaultSlotMinutes(studioId), cap ?? 1, creditCost, notes || null]
     );
     res.status(201).json({ slot: r.rows[0] });
   } catch (e) {
@@ -1555,7 +1583,7 @@ app.post('/api/slots/:id/book', requireUser, writeLimiter, async (req, res) => {
 
     // Notify studio
     const userNameRes = await query('SELECT name FROM users WHERE id=$1', [userId]);
-    const friendlyTime = new Date(s.datetime).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const friendlyTime = new Date(s.datetime).toLocaleDateString('en-US', { timeZone: ISRAEL_TZ, weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     await createNotification({
       recipientType: 'studio',
       recipientId: s.studio_id,
@@ -1563,6 +1591,14 @@ app.post('/api/slots/:id/book', requireUser, writeLimiter, async (req, res) => {
       title: `Appointment booked: ${friendlyTime}`,
       body: `${userNameRes.rows[0]?.name} booked a ${s.duration_minutes}min appointment slot.`,
     });
+    // The member's language (for the reminder email) and an email to the studio.
+    // Neither may fail the booking, which is already done.
+    try {
+      await studioProfile.recordBookingLang(slotId, userId, bookingLang(req));
+      await studioProfile.notifyStudioOfBooking(slotId, userId);
+    } catch (err) {
+      console.error('[email] slot booking email error:', err.message);
+    }
 
     res.status(201).json({ ok: true });
   } catch (e) {
@@ -1684,8 +1720,8 @@ app.post('/api/groups/:id/events', requireUser, async (req, res) => {
     );
     const groupInfo = await query('SELECT name FROM groups WHERE id=$1', [groupId]);
     const groupName = groupInfo.rows[0]?.name || 'your group';
-    const friendlyDate = new Date(datetime).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
-    const friendlyTime = new Date(datetime).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+    const friendlyDate = new Date(datetime).toLocaleDateString('en-US', { timeZone: ISRAEL_TZ, weekday: 'short', month: 'short', day: 'numeric' });
+    const friendlyTime = new Date(datetime).toLocaleTimeString('en-US', { timeZone: ISRAEL_TZ, hour: '2-digit', minute: '2-digit' });
 
     await Promise.all(members.rows.map(m =>
       createNotification({
@@ -3177,8 +3213,8 @@ async function sendEventReminders() {
     if (!r.rows.length) return;
     console.log(`[cron] Sending 24h event reminders for ${r.rows.length} attendee(s)`);
     await Promise.all(r.rows.map(row => {
-      const friendlyDate = new Date(row.datetime).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
-      const friendlyTime = new Date(row.datetime).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+      const friendlyDate = new Date(row.datetime).toLocaleDateString('en-US', { timeZone: ISRAEL_TZ, weekday: 'long', month: 'long', day: 'numeric' });
+      const friendlyTime = new Date(row.datetime).toLocaleTimeString('en-US', { timeZone: ISRAEL_TZ, hour: '2-digit', minute: '2-digit' });
       const html = `
         <div style="font-family:sans-serif;max-width:520px;margin:0 auto;color:#1a1a1a">
           <h2 style="color:#2563eb">Event reminder ⏰</h2>
@@ -3216,10 +3252,10 @@ async function sendClassReminders() {
     if (!r.rows.length) return;
     console.log(`[cron] Sending 24h reminders for ${r.rows.length} booking(s)`);
     await Promise.all(r.rows.map(row => {
-      const friendlyDate = new Date(row.datetime).toLocaleDateString('en-US', {
+      const friendlyDate = new Date(row.datetime).toLocaleDateString('en-US', { timeZone: ISRAEL_TZ,
         weekday: 'long', month: 'long', day: 'numeric'
       });
-      const friendlyTime = new Date(row.datetime).toLocaleTimeString('en-US', {
+      const friendlyTime = new Date(row.datetime).toLocaleTimeString('en-US', { timeZone: ISRAEL_TZ,
         hour: '2-digit', minute: '2-digit'
       });
       const html = `
@@ -3253,6 +3289,8 @@ if (require.main === module) {
   cron.schedule('0 * * * *', async () => {
     await sendClassReminders();
     await sendEventReminders();
+    await studioProfile.sendAppointmentReminders()
+      .catch(e => console.error('[cron] Appointment reminder error:', e.message));
   });
 }
 
@@ -3363,7 +3401,7 @@ const garminReady = Promise.all([
 
 // ---- Start ----
 // Exported for tests; only listen when run directly (`node server.js`).
-module.exports = { app, pool, schemaReady, runningReady, garminReady, studioReady, esc };
+module.exports = { app, pool, schemaReady, runningReady, garminReady, studioReady, studioProfile, esc };
 if (require.main === module) app.listen(port, '0.0.0.0', () => {
   console.log(`FitFlex backend running on http://0.0.0.0:${port}`);
   console.log(resend

@@ -14,6 +14,8 @@
 // The studio's own PATCH /api/studios/:id (server.js) accepts the new fields through
 // cleanPublicFields() and changeSlug().
 
+const { PROFILE_PUBLIC_COLS } = require('./studio-profile');
+
 const SERVICES = [
   'shiatsu', 'massage', 'reflexology', 'acupuncture', 'physiotherapy', 'yoga', 'pilates',
   'meditation', 'personal-training', 'hiit', 'crossfit', 'cycling', 'boxing',
@@ -22,7 +24,7 @@ const SERVICES = [
 
 const PUBLIC_COLS = 'id, slug, name, name_he, city, city_he, neighbourhood, location, location_he, about, about_he, ' +
   'phone, website, instagram, verified, accepts_enquiries, offers_appointments, opening_hour, closing_hour, ' +
-  'tagline, tagline_he, cover_color, cover_photo, services, updated_at';
+  'tagline, tagline_he, cover_color, cover_photo, services, updated_at, ' + PROFILE_PUBLIC_COLS;
 
 // Max lengths for the new free-text fields. Empty string clears the field.
 const SELECT_BY_ID = 'SELECT ' + PUBLIC_COLS + ' FROM studios WHERE id=$1';
