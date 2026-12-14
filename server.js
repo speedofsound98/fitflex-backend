@@ -577,6 +577,13 @@ app.get('/api/classes', async (req, res) => {
 const studioPublic = registerStudioPublic(app, { query });
 const studioReady = studioPublic.ready.catch(e => console.error('[migrate] studio pages error:', e.message));
 
+// GET /api/health — for an uptime monitor. Never touches the database, so pinging it
+// every few minutes keeps the server awake without keeping the database awake.
+app.get('/api/health', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ ok: true });
+});
+
 // GET /api/studios  — public list of all studios
 app.get('/api/studios', async (req, res) => {
   try {
