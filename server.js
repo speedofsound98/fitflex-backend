@@ -148,8 +148,8 @@ const upload = multer({
 // then make logged-in requests on a visitor's behalf.
 // Extra origins (e.g. a specific Vercel preview URL): CORS_EXTRA_ORIGINS=a,b
 const allowedOrigins = [
-  'https://www.nadavhardof.com',
-  'https://nadavhardof.com', // Vercel redirects it to www; listed in case that changes
+  'https://fitflex.nadavhardof.com',
+  // www.nadavhardof.com / nadavhardof.com are the umbrella site, not FitFlex: not allowed.
   'https://your-portfolio-g56q.vercel.app', // old address; keep until it redirects
   ...(process.env.CORS_EXTRA_ORIGINS || '').split(',').map(o => o.trim()).filter(Boolean),
 ];
@@ -2781,7 +2781,7 @@ app.post('/api/groups/:id/broadcast', requireUser, async (req, res) => {
 
 // Sitemap
 app.get('/sitemap.xml', async (req, res) => {
-  const siteUrl = (process.env.FRONTEND_URL || 'https://www.nadavhardof.com').replace(/\/$/, '');
+  const siteUrl = (process.env.FRONTEND_URL || 'https://fitflex.nadavhardof.com').replace(/\/$/, '');
   try {
     const r = await query(
       `SELECT slug, published_at FROM blog_posts WHERE status='published' ORDER BY published_at DESC`
