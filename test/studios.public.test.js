@@ -161,3 +161,10 @@ test('the sitemap list and the public studio list include slugs', async () => {
 test('cleanPublicFields ignores unrelated keys', () => {
   assert.deepEqual(cleanPublicFields({ about: 'x', name: 'y' }), { fields: {} });
 });
+
+test('GET /api/health answers without the database', async () => {
+  const r = await request(app).get('/api/health');
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { ok: true });
+  assert.equal(r.headers['cache-control'], 'no-store');
+});
