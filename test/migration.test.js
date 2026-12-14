@@ -84,6 +84,9 @@ const newObjectsPresent = async () => {
   if (sc.rows[0].n !== STUDIO_COLS.length + PROFILE_COLS.length) return false;
   const bc = await db.query(`SELECT count(*)::int AS n FROM information_schema.columns WHERE table_name='slot_bookings' AND column_name = ANY($1)`, [SLOT_BOOKING_COLS]);
   if (bc.rows[0].n !== SLOT_BOOKING_COLS.length) return false;
+  // Reminders sent once (server.js)
+  const rc = await db.query(`SELECT count(*)::int AS n FROM information_schema.columns WHERE table_name='bookings' AND column_name='reminder_sent_at'`);
+  if (rc.rows[0].n !== 1 || !(await db.query(`SELECT to_regclass('public.event_reminders_sent') AS t`)).rows[0].t) return false;
   const pc = await db.query(`SELECT count(*)::int AS n FROM information_schema.columns WHERE table_name='blog_posts' AND column_name = ANY($1)`, [BLOG_COLS]);
   const pi = await db.query(`SELECT count(*)::int AS n FROM pg_indexes WHERE schemaname='public' AND indexname = ANY($1)`, [BLOG_INDEXES]);
   if (pc.rows[0].n !== BLOG_COLS.length || pi.rows[0].n !== BLOG_INDEXES.length) return false;
@@ -228,6 +231,8 @@ test('setup: a production-like DB (today\'s schema, none of the launch objects, 
   await db.query('DROP TABLE studio_slug_history');
   await db.query(`ALTER TABLE studios ${[...STUDIO_COLS, ...PROFILE_COLS].map(c => `DROP COLUMN ${c}`).join(', ')}`);
   await db.query(`ALTER TABLE slot_bookings ${SLOT_BOOKING_COLS.map(c => `DROP COLUMN ${c}`).join(', ')}`);
+  await db.query('ALTER TABLE bookings DROP COLUMN reminder_sent_at');
+  await db.query('DROP TABLE event_reminders_sent');
   await db.query(`ALTER TABLE blog_posts ${BLOG_COLS.map(c => `DROP COLUMN ${c}`).join(', ')}`);
   assert.equal(await newObjectsPresent(), false);
   await seed();
@@ -263,7 +268,7 @@ test('first production start: no startup errors, the new tables exist, existing 
   assert.deepEqual(removed, [], 'pre-existing schema objects changed');
   const added = now.filter((x) => !preSchema.includes(x));
   for (const x of added) {
-    assert.match(x, /run_routes|run_activities|garmin_|users\.running_prefs|studio_slug_history|uq_studios_slug|studios\.(slug|name_he|tagline_he|about_he|location_he|city_he|gender_he|page_theme|services|updated_at|opening_hours|session_minutes|service_details|languages|bring|bring_he|step_free|floor|floor_he|parking|parking_he|access_notes|access_notes_he|neighbourhood_he|contact|programs|programs_he|geo_lat|geo_lng) |studios studios_gender_he_check |slot_bookings\.(lang|reminder_sent_at) |blog_posts\.(lang|translation_of|studio_id|updated_at) |uq_blog_posts_translation_of|idx_blog_posts_studio|blog_posts blog_posts_(lang_check|translation_of_fkey|studio_id_fkey) /, `unexpected schema change: ${x}`);
+    assert.match(x, /run_routes|run_activities|garmin_|users\.running_prefs|studio_slug_history|uq_studios_slug|studios\.(slug|name_he|tagline_he|about_he|location_he|city_he|gender_he|page_theme|services|updated_at|opening_hours|session_minutes|service_details|languages|bring|bring_he|step_free|floor|floor_he|parking|parking_he|access_notes|access_notes_he|neighbourhood_he|contact|programs|programs_he|geo_lat|geo_lng) |studios studios_gender_he_check |slot_bookings\.(lang|reminder_sent_at) |bookings\.reminder_sent_at |event_reminders_sent|blog_posts\.(lang|translation_of|studio_id|updated_at) |uq_blog_posts_translation_of|idx_blog_posts_studio|blog_posts blog_posts_(lang_check|translation_of_fkey|studio_id_fkey) /, `unexpected schema change: ${x}`);
   }
   // Every existing studio got a unique, name-based page address
   const slugs = (await db.query('SELECT slug FROM studios')).rows.map(r => r.slug);

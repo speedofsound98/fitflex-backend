@@ -260,7 +260,7 @@ async function slotIn(hours, notes = null) {
   return r.rows[0].id;
 }
 
-test('booking a slot emails the studio, records the member\'s language, keeps credits as before', async () => {
+test('booking a slot emails the studio and the member (in Hebrew), records the member\'s language, keeps credits as before', async () => {
   const slot = await slotIn(48, 'first visit');
   logged.length = 0;
   const before = (await pool.query('SELECT credits FROM users WHERE id=$1', [memberHe])).rows[0].credits;
@@ -268,8 +268,9 @@ test('booking a slot emails the studio, records the member\'s language, keeps cr
   assert.equal(r.status, 201, JSON.stringify(r.body));
   assert.equal((await pool.query('SELECT credits FROM users WHERE id=$1', [memberHe])).rows[0].credits, before - 1);
   assert.equal((await pool.query('SELECT lang FROM slot_bookings WHERE slot_id=$1 AND user_id=$2', [slot, memberHe])).rows[0].lang, 'he');
-  assert.equal(logged.length, 1, logged.join('\n'));
-  assert.match(logged[0], /would have sent to laurence@test\.dev: New appointment: .+ — נועה/);
+  assert.equal(logged.length, 2, logged.join('\n'));
+  assert.ok(logged.some(l => /would have sent to noa@test\.dev: התור שלך אצל Laurence Berman נקבע/.test(l)), logged.join('\n'));
+  assert.ok(logged.some(l => /would have sent to laurence@test\.dev: New appointment: .+ — נועה/.test(l)), logged.join('\n'));
 
   // No language sent and none in the headers: unknown (the reminder will be English).
   await request(app).post(`/api/slots/${slot}/book`).set(auth(member, 'user')).set('Accept-Language', '').send({});
