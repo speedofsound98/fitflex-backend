@@ -18,11 +18,11 @@ const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
 const cloudinary = require('cloudinary').v2;
-const sanitizeHtml = require('sanitize-html');
 const helmet = require('helmet');
 const { registerRunning } = require('./running');
 const { registerStudioPublic, cleanPublicFields, SELECT_BY_ID: STUDIO_PUBLIC_BY_ID } = require('./studio-public');
 const { registerStudioProfile, cleanProfileFields, bookingLang } = require('./studio-profile');
+const { registerBlog } = require('./blog');
 const { registerGarmin } = require('./garmin');
 
 // Escape user-controlled text before putting it into email HTML. Without this,
@@ -42,21 +42,6 @@ function esc(value) {
 }
 
 // Blog content is rendered with dangerouslySetInnerHTML on the frontend — sanitize on write.
-function cleanBlogHtml(html) {
-  if (!html) return '';
-  return sanitizeHtml(html, {
-    allowedTags: ['h1','h2','h3','h4','p','a','ul','ol','li','blockquote','strong','em','s','code','pre','br','hr','img','figure','figcaption'],
-    allowedAttributes: {
-      a: ['href','target','rel'],
-      img: ['src','alt','title'],
-    },
-    allowedSchemes: ['http','https','mailto'],
-    transformTags: {
-      a: sanitizeHtml.simpleTransform('a', { rel: 'noopener noreferrer', target: '_blank' }),
-    },
-  });
-}
-
 const app = express();
 
 // Render (and most PaaS hosts) sit behind one reverse proxy. Without this,
@@ -261,25 +246,6 @@ const schemaReady = Promise.all([
 // ---- Email notification prefs column ----
 query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS email_prefs JSONB NOT NULL DEFAULT '{"bookings":true,"reminders":true,"messages":true}'::jsonb`)
   .catch(e => console.error('[migrate] email_prefs error:', e.message));
-
-// ---- Blog table init ----
-query(`
-  CREATE TABLE IF NOT EXISTS blog_posts (
-    id           SERIAL PRIMARY KEY,
-    title        TEXT NOT NULL,
-    slug         TEXT NOT NULL UNIQUE,
-    content      TEXT NOT NULL DEFAULT '',
-    excerpt      TEXT NOT NULL DEFAULT '',
-    cover_image  TEXT,
-    tags         TEXT[] DEFAULT '{}',
-    author_type  TEXT NOT NULL DEFAULT 'admin',
-    author_id    INTEGER,
-    author_name  TEXT NOT NULL DEFAULT 'FitFlex',
-    status       TEXT NOT NULL DEFAULT 'published' CHECK (status IN ('draft','pending','published','rejected')),
-    created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    published_at TIMESTAMPTZ
-  )
-`).catch(e => console.error('[blog] table init error:', e.message));
 
 // ---- Nutrition tracking init ----
 // Per-user daily food/macro log. `mode` records whether the entry was a rough
@@ -2844,7 +2810,7 @@ app.get('/sitemap.xml', async (req, res) => {
   const siteUrl = (process.env.FRONTEND_URL || 'https://fitflex.nadavhardof.com').replace(/\/$/, '');
   try {
     const r = await query(
-      `SELECT slug, published_at FROM blog_posts WHERE status='published' ORDER BY published_at DESC`
+      `SELECT slug, lang, published_at, updated_at FROM blog_posts WHERE status='published' ORDER BY published_at DESC`
     );
     const staticPages = [
       { path: '', priority: '1.0' },
@@ -2862,8 +2828,8 @@ app.get('/sitemap.xml', async (req, res) => {
 
     const blogUrls = r.rows.map(post => `
   <url>
-    <loc>${siteUrl}/blog/${post.slug}</loc>
-    <lastmod>${post.published_at ? new Date(post.published_at).toISOString().split('T')[0] : ''}</lastmod>
+    <loc>${siteUrl}${post.lang === 'he' ? '/he' : ''}/blog/${post.slug}</loc>
+    <lastmod>${new Date(post.updated_at || post.published_at).toISOString().split('T')[0]}</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.7</priority>
   </url>`).join('');
@@ -2880,104 +2846,9 @@ ${blogUrls}
   }
 });
 
-// Public — list published posts
-app.get('/api/blog', async (req, res) => {
-  try {
-    const r = await query(
-      `SELECT id, title, slug, excerpt, cover_image, tags, author_name, author_type, published_at
-       FROM blog_posts WHERE status='published' ORDER BY published_at DESC NULLS LAST`
-    );
-    res.json({ posts: r.rows });
-  } catch (e) { res.status(500).json({ error: 'Server error' }); }
-});
-
-// Public — single post by slug
-app.get('/api/blog/:slug', async (req, res) => {
-  try {
-    const r = await query(
-      `SELECT * FROM blog_posts WHERE slug=$1 AND status='published'`,
-      [req.params.slug]
-    );
-    if (!r.rows.length) return res.status(404).json({ error: 'Post not found' });
-    res.json({ post: r.rows[0] });
-  } catch (e) { res.status(500).json({ error: 'Server error' }); }
-});
-
-// Admin — list all posts (any status)
-app.get('/api/admin/blog', requireAdmin, async (req, res) => {
-  try {
-    const r = await query(
-      `SELECT * FROM blog_posts ORDER BY created_at DESC`
-    );
-    res.json({ posts: r.rows });
-  } catch (e) { res.status(500).json({ error: 'Server error' }); }
-});
-
-// Admin — create post
-app.post('/api/admin/blog', requireAdmin, async (req, res) => {
-  const { title, slug, content, excerpt, cover_image, tags, author_name, status } = req.body || {};
-  if (!title || !slug) return res.status(400).json({ error: 'title and slug required' });
-  const safeSlug = slug.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/-+/g, '-');
-  const pub = (status === 'published') ? new Date() : null;
-  try {
-    const r = await query(
-      `INSERT INTO blog_posts (title, slug, content, excerpt, cover_image, tags, author_name, author_type, status, published_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,'admin',$8,$9) RETURNING *`,
-      [title, safeSlug, cleanBlogHtml(content), excerpt || '', cover_image || null,
-       tags || [], author_name || 'FitFlex', status || 'draft', pub]
-    );
-    res.status(201).json({ post: r.rows[0] });
-  } catch (e) {
-    if (e.code === '23505') return res.status(409).json({ error: 'Slug already exists' });
-    res.status(500).json({ error: 'Server error' });
-  }
-});
-
-// Admin — update post
-app.patch('/api/admin/blog/:id', requireAdmin, async (req, res) => {
-  const { title, slug, content, excerpt, cover_image, tags, author_name, status } = req.body || {};
-  try {
-    const existing = await query('SELECT * FROM blog_posts WHERE id=$1', [req.params.id]);
-    if (!existing.rows.length) return res.status(404).json({ error: 'Post not found' });
-    const cur = existing.rows[0];
-    const newSlug = slug
-      ? slug.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/-+/g, '-')
-      : cur.slug;
-    const willPublish = (status || cur.status) === 'published';
-    const pub = willPublish ? (cur.published_at || new Date()) : null;
-    const r = await query(
-      `UPDATE blog_posts SET title=$1, slug=$2, content=$3, excerpt=$4, cover_image=$5,
-       tags=$6, author_name=$7, status=$8, published_at=$9 WHERE id=$10 RETURNING *`,
-      [title ?? cur.title, newSlug, content !== undefined ? cleanBlogHtml(content) : cur.content, excerpt ?? cur.excerpt,
-       cover_image !== undefined ? cover_image : cur.cover_image,
-       tags ?? cur.tags, author_name ?? cur.author_name, status ?? cur.status, pub, req.params.id]
-    );
-    res.json({ post: r.rows[0] });
-  } catch (e) {
-    if (e.code === '23505') return res.status(409).json({ error: 'Slug already exists' });
-    res.status(500).json({ error: 'Server error' });
-  }
-});
-
-// Admin — delete post
-app.delete('/api/admin/blog/:id', requireAdmin, async (req, res) => {
-  try {
-    await query('DELETE FROM blog_posts WHERE id=$1', [req.params.id]);
-    res.json({ ok: true });
-  } catch (e) { res.status(500).json({ error: 'Server error' }); }
-});
-
-// Admin — approve pending post (future: studio/user submissions)
-app.patch('/api/admin/blog/:id/approve', requireAdmin, async (req, res) => {
-  try {
-    const r = await query(
-      `UPDATE blog_posts SET status='published', published_at=NOW() WHERE id=$1 RETURNING *`,
-      [req.params.id]
-    );
-    if (!r.rows.length) return res.status(404).json({ error: 'Post not found' });
-    res.json({ post: r.rows[0] });
-  } catch (e) { res.status(500).json({ error: 'Server error' }); }
-});
+// Posts in English and Hebrew, linked to translations and studios (blog.js).
+const blog = registerBlog(app, { query, requireAdmin });
+const blogReady = blog.ready.catch(e => console.error('[blog] table init error:', e.message));
 
 function requireAdmin(req, res, next) {
   const secret = process.env.ADMIN_SECRET;
@@ -3401,7 +3272,7 @@ const garminReady = Promise.all([
 
 // ---- Start ----
 // Exported for tests; only listen when run directly (`node server.js`).
-module.exports = { app, pool, schemaReady, runningReady, garminReady, studioReady, studioProfile, esc };
+module.exports = { app, pool, schemaReady, runningReady, garminReady, studioReady, studioProfile, blogReady, esc };
 if (require.main === module) app.listen(port, '0.0.0.0', () => {
   console.log(`FitFlex backend running on http://0.0.0.0:${port}`);
   console.log(resend
