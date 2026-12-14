@@ -3,7 +3,8 @@
 // 1. Build the DB the way production looks *today*: schema/fitflex_schema.sql, one boot of the server
 //    (creates everything main already has: nutrition, blog, credits_paid columns, …), then remove exactly
 //    the objects this launch adds (run_routes, run_activities, garmin_*, users.running_prefs) and the
-//    studio-page objects (studios.slug and the Hebrew/services columns, studio_slug_history).
+//    studio-page objects (studios.slug and the Hebrew/services columns, studio_slug_history) and the
+//    studio-profile columns (studios.opening_hours … contact, slot_bookings.lang/reminder_sent_at).
 // 2. Fill it with realistic existing data.
 // 3. Start `node server.js` twice in a row with NODE_ENV=production and Render's env vars (dummy values,
 //    from DEPLOY_WORKFLOW.md "Part 4"). Check: no startup errors, the new tables exist, existing rows and
@@ -78,11 +79,17 @@ const newObjectsPresent = async () => {
                               AND pg_get_constraintdef(oid) LIKE '%garmin%'`);
   if (!(t.rows[0].n === NEW_TABLES.length && i.rows[0].n === NEW_INDEXES.length && c.rows[0].n === 1 && k.rows[0].n === 1)) return false;
   // Studio pages: the columns exist and every studio has been given a slug.
-  const sc = await db.query(`SELECT count(*)::int AS n FROM information_schema.columns WHERE table_name='studios' AND column_name = ANY($1)`, [STUDIO_COLS]);
-  if (sc.rows[0].n !== STUDIO_COLS.length) return false;
+  const sc = await db.query(`SELECT count(*)::int AS n FROM information_schema.columns WHERE table_name='studios' AND column_name = ANY($1)`, [[...STUDIO_COLS, ...PROFILE_COLS]]);
+  if (sc.rows[0].n !== STUDIO_COLS.length + PROFILE_COLS.length) return false;
+  const bc = await db.query(`SELECT count(*)::int AS n FROM information_schema.columns WHERE table_name='slot_bookings' AND column_name = ANY($1)`, [SLOT_BOOKING_COLS]);
+  if (bc.rows[0].n !== SLOT_BOOKING_COLS.length) return false;
   return (await db.query('SELECT count(*)::int AS n FROM studios WHERE slug IS NULL')).rows[0].n === 0;
 };
 const STUDIO_COLS = ['slug', 'name_he', 'tagline_he', 'about_he', 'location_he', 'city_he', 'services', 'updated_at'];
+// Studio profile 2.0 (studio-profile.js)
+const PROFILE_COLS = ['opening_hours', 'session_minutes', 'service_details', 'languages', 'bring', 'bring_he', 'step_free',
+  'floor', 'parking', 'parking_he', 'access_notes', 'access_notes_he', 'neighbourhood_he', 'contact'];
+const SLOT_BOOKING_COLS = ['lang', 'reminder_sent_at'];
 
 // Starts `node server.js` as Render would, waits until it serves and its migrations have settled, then stops it.
 async function boot(label, { expectNew = true } = {}) {
@@ -207,7 +214,8 @@ test('setup: a production-like DB (today\'s schema, none of the launch objects, 
   await db.query(`DROP TABLE ${NEW_TABLES.join(', ')} CASCADE`);
   await db.query('ALTER TABLE users DROP COLUMN running_prefs');
   await db.query('DROP TABLE studio_slug_history');
-  await db.query(`ALTER TABLE studios ${STUDIO_COLS.map(c => `DROP COLUMN ${c}`).join(', ')}`);
+  await db.query(`ALTER TABLE studios ${[...STUDIO_COLS, ...PROFILE_COLS].map(c => `DROP COLUMN ${c}`).join(', ')}`);
+  await db.query(`ALTER TABLE slot_bookings ${SLOT_BOOKING_COLS.map(c => `DROP COLUMN ${c}`).join(', ')}`);
   assert.equal(await newObjectsPresent(), false);
   await seed();
   preCols = await columnsOf();
@@ -242,7 +250,7 @@ test('first production start: no startup errors, the new tables exist, existing 
   assert.deepEqual(removed, [], 'pre-existing schema objects changed');
   const added = now.filter((x) => !preSchema.includes(x));
   for (const x of added) {
-    assert.match(x, /run_routes|run_activities|garmin_|users\.running_prefs|studio_slug_history|uq_studios_slug|studios\.(slug|name_he|tagline_he|about_he|location_he|city_he|services|updated_at) /, `unexpected schema change: ${x}`);
+    assert.match(x, /run_routes|run_activities|garmin_|users\.running_prefs|studio_slug_history|uq_studios_slug|studios\.(slug|name_he|tagline_he|about_he|location_he|city_he|services|updated_at|opening_hours|session_minutes|service_details|languages|bring|bring_he|step_free|floor|parking|parking_he|access_notes|access_notes_he|neighbourhood_he|contact) |slot_bookings\.(lang|reminder_sent_at) /, `unexpected schema change: ${x}`);
   }
   // Every existing studio got a unique, name-based page address
   const slugs = (await db.query('SELECT slug FROM studios')).rows.map(r => r.slug);
