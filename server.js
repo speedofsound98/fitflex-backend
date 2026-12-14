@@ -21,6 +21,7 @@ const cloudinary = require('cloudinary').v2;
 const sanitizeHtml = require('sanitize-html');
 const helmet = require('helmet');
 const { registerRunning } = require('./running');
+const { registerStudioPublic, cleanPublicFields, SELECT_BY_ID: STUDIO_PUBLIC_BY_ID } = require('./studio-public');
 const { registerGarmin } = require('./garmin');
 
 // Escape user-controlled text before putting it into email HTML. Without this,
@@ -572,11 +573,16 @@ app.get('/api/classes', async (req, res) => {
   }
 });
 
+// Name-based studio pages, Hebrew fields, services (studio-public.js).
+const studioPublic = registerStudioPublic(app, { query });
+const studioReady = studioPublic.ready.catch(e => console.error('[migrate] studio pages error:', e.message));
+
 // GET /api/studios  — public list of all studios
 app.get('/api/studios', async (req, res) => {
   try {
     const r = await query(
-      `SELECT id, name, city, neighbourhood, location, about, verified, offers_appointments, opening_hour, closing_hour
+      `SELECT id, slug, name, name_he, city, neighbourhood, location, location_he, about, about_he, services,
+              verified, offers_appointments, opening_hour, closing_hour
          FROM studios
         ORDER BY verified DESC, name ASC`
     );
@@ -592,7 +598,7 @@ app.get('/api/studios/:studioId', async (req, res) => {
   if (!Number.isInteger(studioId)) return res.status(400).json({ error: 'Invalid studio id' });
   try {
     const r = await query(
-      'SELECT id, name, city, neighbourhood, location, about, phone, website, instagram, verified, accepts_enquiries, offers_appointments, opening_hour, closing_hour, tagline, cover_color, cover_photo FROM studios WHERE id=$1',
+      STUDIO_PUBLIC_BY_ID,
       [studioId]
     );
     if (!r.rows.length) return res.status(404).json({ error: 'Studio not found' });
@@ -682,6 +688,7 @@ app.post('/api/signup/studio', signupLimiter, async (req, res) => {
       [name, email, hashed, location || null]
     );
     const id = inserted.rows[0].id;
+    await studioPublic.assignSlug(id).catch(e => console.error('[studio] slug error:', e.message));
     const token = signToken({ id, role: 'studio', email });
     setAuthCookie(res, token);
     res.status(201).json({ user: { id, name, email, role: 'studio' }, token, message: 'Studio registered successfully' });
@@ -992,14 +999,24 @@ app.patch('/api/studios/:studioId', requireAuth, async (req, res) => {
   for (const [k, v] of Object.entries(req.body || {})) {
     if (allowed.includes(k)) { fields.push(`${k}=$${idx++}`); values.push(v); }
   }
-  if (!fields.length) return res.status(400).json({ error: 'No valid fields to update' });
+  // Hebrew text, services and the page address (validated in studio-public.js).
+  const pub = cleanPublicFields(req.body || {});
+  if (pub.error) return res.status(400).json({ error: pub.error });
+  const { slug, ...pubFields } = pub.fields;
+  for (const [k, v] of Object.entries(pubFields)) { fields.push(`${k}=$${idx++}`); values.push(v); }
+  if (!fields.length && !slug) return res.status(400).json({ error: 'No valid fields to update' });
   try {
+    if (slug) {
+      const moved = await studioPublic.changeSlug(studioId, slug);
+      if (moved.conflict) return res.status(409).json({ error: 'That page address is taken' });
+    }
+    fields.push('updated_at=now()');
     const r = await query(
-      `UPDATE studios SET ${fields.join(',')} WHERE id=$${idx} RETURNING id,name,city,neighbourhood,location,about,phone,website,instagram,verified,accepts_enquiries,offers_appointments,opening_hour,closing_hour,tagline,cover_color,cover_photo`,
+      `UPDATE studios SET ${fields.join(',')} WHERE id=$${idx} RETURNING id`,
       [...values, studioId]
     );
     if (!r.rows.length) return res.status(404).json({ error: 'Studio not found' });
-    res.json({ studio: r.rows[0] });
+    res.json({ studio: (await query(STUDIO_PUBLIC_BY_ID, [studioId])).rows[0] });
   } catch (e) {
     res.status(500).json({ error: 'Server error' });
   }
@@ -3339,7 +3356,7 @@ const garminReady = Promise.all([
 
 // ---- Start ----
 // Exported for tests; only listen when run directly (`node server.js`).
-module.exports = { app, pool, schemaReady, runningReady, garminReady, esc };
+module.exports = { app, pool, schemaReady, runningReady, garminReady, studioReady, esc };
 if (require.main === module) app.listen(port, '0.0.0.0', () => {
   console.log(`FitFlex backend running on http://0.0.0.0:${port}`);
   console.log(resend
