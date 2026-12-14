@@ -15,6 +15,7 @@
 
 // studio-public.js requires this file (for PROFILE_PUBLIC_COLS), so its SERVICES list is read lazily.
 const services = () => require('./studio-public').SERVICES;
+const { BRAND, oneLine, calendarParts } = require('./email-kit');
 
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const LANGUAGE_CODES = ['he', 'en', 'ar', 'ru', 'fr', 'es', 'de', 'am', 'it', 'pt', 'uk', 'yi', 'ro', 'hu', 'pl', 'nl', 'fa', 'ti'];
@@ -229,8 +230,37 @@ function when(datetime, lang) {
   };
 }
 
-// Subjects are plain text (Resend sends them as a JSON string); keep them on one line.
-const oneLine = (s) => String(s ?? '').replace(/[\r\n]+/g, ' ').trim();
+const box = (rows) => `
+      <div style="background:${BRAND.soft};border-radius:12px;padding:16px;margin:16px 0">${rows.filter(Boolean).join('')}
+      </div>`;
+const line = (html, last = false) => `
+        <p style="margin:0${last ? '' : ' 0 4px'};color:#555">${html}</p>`;
+const footer = `
+      <hr style="border:none;border-top:1px solid #eee;margin:24px 0">
+      <p style="color:#aaa;font-size:12px">FitFlex</p>`;
+
+// The studio's name, address and page in the member's language.
+function studioIn(row, he, siteUrl) {
+  return {
+    studio: (he && row.studio_name_he) || row.studio_name,
+    address: [(he && row.location_he) || row.location, (he && row.city_he) || row.city].filter(Boolean).join(', '),
+    page: row.slug && siteUrl ? `${siteUrl}${he ? '/he' : ''}/studios/${encodeURIComponent(row.slug)}` : null,
+  };
+}
+
+// The appointment as a calendar event, for the member or for the studio.
+function appointmentEvent(row, side, siteUrl) {
+  const he = side === 'member' && normLang(row.lang) === 'he';
+  const { studio, address, page } = studioIn(row, he, siteUrl);
+  const start = new Date(row.datetime);
+  const end = new Date(start.getTime() + (Number(row.duration_minutes) || 60) * 60000);
+  return side === 'member'
+    ? { uid: `slot-${row.slot_id}-user-${row.user_id}`, summary: he ? `טיפול אצל ${studio}` : `Appointment at ${studio}`,
+        start, end, location: address || studio, description: page || 'Booked on FitFlex.', url: page }
+    : { uid: `slot-${row.slot_id}-studio-${row.user_id}`, summary: `${row.user_name} (FitFlex)`,
+        start, end, location: [row.location, row.city].filter(Boolean).join(', ') || row.studio_name,
+        description: row.notes ? `Booked on FitFlex. Notes: ${row.notes}` : 'Booked on FitFlex.' };
+}
 
 function reminderEmail(row, esc, siteUrl) {
   const he = normLang(row.lang) === 'he';
@@ -249,16 +279,16 @@ function reminderEmail(row, esc, siteUrl) {
   };
   const html = `
     <div dir="${he ? 'rtl' : 'ltr'}" lang="${he ? 'he' : 'en'}" style="font-family:sans-serif;max-width:520px;margin:0 auto;color:#1a1a1a">
-      <h2 style="color:#2563eb">⏰ ${esc(studio)}</h2>
+      <h2 style="color:${BRAND.accent}">⏰ ${esc(studio)}</h2>
       <p>${t.hi}</p>
       <p>${t.line}</p>
-      <div style="background:#f0f7ff;border-radius:12px;padding:16px;margin:16px 0">
+      <div style="background:${BRAND.soft};border-radius:12px;padding:16px;margin:16px 0">
         <p style="margin:0 0 6px"><strong>${esc(studio)}</strong></p>
         <p style="margin:0 0 4px;color:#555">📅 ${esc(date)}</p>
         <p style="margin:0 0 4px;color:#555">🕐 <span dir="ltr">${esc(time)}</span> · ${esc(t.minutes)}</p>
         ${address ? `<p style="margin:0;color:#555">📍 ${esc(address)}</p>` : ''}
       </div>
-      ${page ? `<p><a href="${esc(page)}" style="color:#2563eb">${t.page}</a></p>` : ''}
+      ${page ? `<p><a href="${esc(page)}" style="color:${BRAND.accent}">${t.page}</a></p>` : ''}
       <p style="color:#888;font-size:13px">${t.cancel}</p>
       <hr style="border:none;border-top:1px solid #eee;margin:24px 0">
       <p style="color:#aaa;font-size:12px">FitFlex</p>
@@ -266,23 +296,87 @@ function reminderEmail(row, esc, siteUrl) {
   return { subject: oneLine(t.subject), html };
 }
 
+// To the member when they book: in their language, with the appointment to add to a calendar.
+function memberBookingEmail(row, esc, siteUrl) {
+  const he = normLang(row.lang) === 'he';
+  const { studio, address, page } = studioIn(row, he, siteUrl);
+  const { date, time } = when(row.datetime, he ? 'he' : 'en');
+  const cal = calendarParts(appointmentEvent(row, 'member', siteUrl), { lang: he ? 'he' : 'en', esc, filename: 'appointment.ics' });
+  const t = he ? {
+    subject: `התור שלך אצל ${studio} נקבע`, hi: `שלום ${esc(row.user_name)},`, line: 'התור שלך נקבע:',
+    minutes: `${row.duration_minutes} דקות`, page: 'לדף הסטודיו', cancel: 'לא תוכלו להגיע? אפשר לבטל מדף הסטודיו.',
+  } : {
+    subject: `Your appointment at ${studio} is booked`, hi: `Hi ${esc(row.user_name)},`, line: 'Your appointment is booked:',
+    minutes: `${row.duration_minutes} min`, page: 'Studio page', cancel: "Can't make it? You can cancel from the studio page.",
+  };
+  const html = `
+    <div dir="${he ? 'rtl' : 'ltr'}" lang="${he ? 'he' : 'en'}" style="font-family:sans-serif;max-width:520px;margin:0 auto;color:#1a1a1a">
+      <h2 style="color:${BRAND.accent}">✅ ${esc(studio)}</h2>
+      <p>${t.hi}</p>
+      <p>${t.line}</p>${box([
+        `\n        <p style="margin:0 0 6px"><strong>${esc(studio)}</strong></p>`,
+        line(`📅 ${esc(date)}`),
+        line(`🕐 <span dir="ltr">${esc(time)}</span> · ${esc(t.minutes)}`, !address),
+        address && line(`📍 ${esc(address)}`, true),
+      ])}${cal.button}
+      ${page ? `<p><a href="${esc(page)}" style="color:${BRAND.accent}">${t.page}</a></p>` : ''}
+      <p style="color:#888;font-size:13px">${t.cancel}</p>${footer}
+    </div>`;
+  return { subject: oneLine(t.subject), html, ics: cal.ics };
+}
+
 // To the studio. Studios have no language setting yet, so this one is in English.
 function studioBookingEmail(row, esc) {
   const { date, time } = when(row.datetime, 'en');
+  const cal = calendarParts(appointmentEvent(row, 'studio'), { esc, filename: 'appointment.ics' });
   const html = `
     <div style="font-family:sans-serif;max-width:520px;margin:0 auto;color:#1a1a1a">
-      <h2 style="color:#2563eb">New appointment booked</h2>
-      <p><strong>${esc(row.user_name)}</strong> booked an appointment with ${esc(row.studio_name)}.</p>
-      <div style="background:#f0f7ff;border-radius:12px;padding:16px;margin:16px 0">
-        <p style="margin:0 0 4px;color:#555">📅 ${esc(date)}</p>
-        <p style="margin:0 0 4px;color:#555">🕐 ${esc(time)} (Israel time) · ${esc(row.duration_minutes)} min</p>
-        ${row.notes ? `<p style="margin:0;color:#555">📝 ${esc(row.notes)}</p>` : ''}
-      </div>
-      <p style="color:#888;font-size:13px">You can message the client from FitFlex.</p>
-      <hr style="border:none;border-top:1px solid #eee;margin:24px 0">
-      <p style="color:#aaa;font-size:12px">FitFlex</p>
+      <h2 style="color:${BRAND.accent}">New appointment booked</h2>
+      <p><strong>${esc(row.user_name)}</strong> booked an appointment with ${esc(row.studio_name)}.</p>${box([
+        line(`📅 ${esc(date)}`),
+        line(`🕐 ${esc(time)} (Israel time) · ${esc(row.duration_minutes)} min`, !row.notes),
+        row.notes && line(`📝 ${esc(row.notes)}`, true),
+      ])}${cal.button}
+      <p style="color:#888;font-size:13px">You can message the client from FitFlex.</p>${footer}
     </div>`;
-  return { subject: oneLine(`New appointment: ${date} ${time} — ${row.user_name}`), html };
+  return { subject: oneLine(`New appointment: ${date} ${time} — ${row.user_name}`), html, ics: cal.ics };
+}
+
+// A cancelled appointment. by 'member': to the studio (and a copy to the member);
+// by 'studio': to the member.
+function cancellationEmail(row, to, by, esc, siteUrl) {
+  const he = to === 'member' && normLang(row.lang) === 'he';
+  const { studio } = studioIn(row, he, siteUrl);
+  const { date, time } = when(row.datetime, he ? 'he' : 'en');
+  const credits = Number(row.credits) || 0;
+  let subject, intro;
+  if (to === 'studio') {
+    subject = `Appointment cancelled: ${date} ${time} — ${row.user_name}`;
+    intro = `<strong>${esc(row.user_name)}</strong> cancelled their appointment with ${esc(row.studio_name)}.`;
+  } else if (by === 'studio') {
+    const cancelled = { f: 'ביטלה', m: 'ביטל' }[row.gender_he] || 'ביטלו';
+    subject = he ? `${studio} ${cancelled} את התור שלך` : `${studio} cancelled your appointment`;
+    intro = he ? `${esc(studio)} ${cancelled} את התור שלך:` : `${esc(studio)} cancelled your appointment:`;
+  } else {
+    subject = he ? `התור שלך אצל ${studio} בוטל` : `Your appointment at ${studio} is cancelled`;
+    intro = he ? 'ביטלת את התור:' : 'You cancelled your appointment:';
+  }
+  const refund = to === 'member' && credits > 0
+    ? `<p style="color:#555">${he ? `${credits} קרדיטים הוחזרו לחשבון שלך.` : `${credits} credit${credits !== 1 ? 's' : ''} refunded to your account.`}</p>` : '';
+  const note = to === 'member'
+    ? (he ? 'אם הוספת את התור ליומן, אפשר למחוק אותו משם.' : 'If you added it to your calendar, you can delete it there.')
+    : 'The slot is open for booking again. If you added it to your calendar, you can delete it there.';
+  const html = `
+    <div dir="${he ? 'rtl' : 'ltr'}" lang="${he ? 'he' : 'en'}" style="font-family:sans-serif;max-width:520px;margin:0 auto;color:#1a1a1a">
+      <h2 style="color:${BRAND.danger}">${he ? 'התור בוטל' : 'Appointment cancelled'}</h2>
+      <p>${intro}</p>
+      <div style="background:${BRAND.dangerSoft};border-radius:12px;padding:16px;margin:16px 0">
+        <p style="margin:0 0 4px;color:#555">📅 ${esc(date)}</p>
+        <p style="margin:0;color:#555">🕐 <span dir="ltr">${esc(time)}</span>${to === 'studio' ? ' (Israel time)' : ''} · ${esc(row.duration_minutes)} ${he ? 'דקות' : 'min'}</p>
+      </div>${refund}
+      <p style="color:#888;font-size:13px">${note}</p>${footer}
+    </div>`;
+  return { subject: oneLine(subject), html };
 }
 
 function registerStudioProfile({ query, sendEmail, esc, siteUrl }) {
@@ -325,15 +419,46 @@ function registerStudioProfile({ query, sendEmail, esc, siteUrl }) {
     await query('UPDATE slot_bookings SET lang=$1 WHERE slot_id=$2 AND user_id=$3', [lang, slotId, userId]);
   }
 
-  async function notifyStudioOfBooking(slotId, userId) {
+  // Everything the appointment emails need, per booking of a slot (optionally only these members).
+  async function slotEmailRows(slotId, userIds = null) {
     const r = await query(
-      `SELECT s.datetime, s.duration_minutes, s.notes, st.email AS studio_email, st.name AS studio_name, u.name AS user_name
-         FROM appointment_slots s JOIN studios st ON st.id = s.studio_id, users u
-        WHERE s.id=$1 AND u.id=$2`, [slotId, userId]);
-    const row = r.rows[0];
-    if (!row?.studio_email) return;
-    const { subject, html } = studioBookingEmail(row, esc);
-    await sendEmail({ to: row.studio_email, subject, html });
+      `SELECT s.id AS slot_id, s.datetime, s.duration_minutes, s.notes,
+              st.id AS studio_id, st.email AS studio_email, st.name AS studio_name, st.name_he AS studio_name_he, st.gender_he,
+              st.location, st.location_he, st.city, st.city_he, st.slug,
+              u.id AS user_id, u.name AS user_name, u.email AS user_email, u.email_prefs,
+              sb.lang, GREATEST(COALESCE(sb.credits_paid, s.credit_cost, 0), 0) AS credits
+         FROM slot_bookings sb
+         JOIN appointment_slots s ON s.id = sb.slot_id
+         JOIN studios st ON st.id = s.studio_id
+         JOIN users u ON u.id = sb.user_id
+        WHERE sb.slot_id = $1 AND ($2::int[] IS NULL OR sb.user_id = ANY($2::int[]))
+        ORDER BY sb.id`, [slotId, userIds]);
+    return r.rows;
+  }
+
+  const wantsBookingEmails = (row) => row.email_prefs?.bookings !== false;
+
+  // A new booking: a confirmation to the member (unless they turned booking emails off)
+  // and an email to the studio, each with the appointment to add to a calendar.
+  async function notifyBooking(slotId, userId) {
+    const [row] = await slotEmailRows(slotId, [userId]);
+    if (!row) return;
+    if (wantsBookingEmails(row)) await sendEmail({ to: row.user_email, ...memberBookingEmail(row, esc, site) });
+    await sendEmail({ to: row.studio_email, ...studioBookingEmail(row, esc) });
+  }
+
+  // Cancelled bookings (rows read before they were deleted). The member cancelled: the studio is
+  // told and the member gets a copy (if they want booking emails). The studio cancelled (deleted
+  // the slot): every member who had booked it is told.
+  async function notifyCancellation(rows, by) {
+    for (const row of rows) {
+      if (by === 'member') {
+        await sendEmail({ to: row.studio_email, ...cancellationEmail(row, 'studio', by, esc, site) });
+        if (wantsBookingEmails(row)) await sendEmail({ to: row.user_email, ...cancellationEmail(row, 'member', by, esc, site) });
+      } else {
+        await sendEmail({ to: row.user_email, ...cancellationEmail(row, 'member', by, esc, site) });
+      }
+    }
   }
 
   // Hourly. Each booking is claimed (reminder_sent_at set) in the same statement that selects
@@ -359,10 +484,10 @@ function registerStudioProfile({ query, sendEmail, esc, siteUrl }) {
     return r.rows.length;
   }
 
-  return { ready, defaultSlotMinutes, recordBookingLang, notifyStudioOfBooking, sendAppointmentReminders };
+  return { ready, defaultSlotMinutes, recordBookingLang, slotEmailRows, notifyBooking, notifyCancellation, sendAppointmentReminders };
 }
 
 module.exports = {
   registerStudioProfile, cleanProfileFields, cleanOpeningHours, calendarHours, normalisePhone, bookingLang,
-  reminderEmail, studioBookingEmail, PROFILE_PUBLIC_COLS, LANGUAGE_CODES, DAYS,
+  reminderEmail, studioBookingEmail, memberBookingEmail, cancellationEmail, PROFILE_PUBLIC_COLS, LANGUAGE_CODES, DAYS,
 };

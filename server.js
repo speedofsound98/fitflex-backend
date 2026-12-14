@@ -24,6 +24,7 @@ const { registerStudioPublic, cleanPublicFields, SELECT_BY_ID: STUDIO_PUBLIC_BY_
 const { registerStudioProfile, cleanProfileFields, bookingLang } = require('./studio-profile');
 const { registerBlog } = require('./blog');
 const { registerGarmin } = require('./garmin');
+const { BRAND, oneLine, calendarParts, outbox } = require('./email-kit');
 
 // Escape user-controlled text before putting it into email HTML. Without this,
 // a studio/user name or message could inject links/markup into emails that
@@ -241,6 +242,16 @@ const schemaReady = Promise.all([
   // Stripe retries webhooks — one purchase row (and one credit grant) per session.
   query('CREATE UNIQUE INDEX IF NOT EXISTS uq_credit_purchases_session ON credit_purchases(stripe_session_id)')
     .catch(e => console.error('[migrate] credit_purchases unique index error:', e.message)),
+  // Reminders are sent once: a class booking is marked when reminded, and each member's
+  // group-event reminder is recorded (the hourly job used to send them twice).
+  query('ALTER TABLE bookings ADD COLUMN IF NOT EXISTS reminder_sent_at TIMESTAMPTZ')
+    .catch(e => console.error('[migrate] bookings.reminder_sent_at error:', e.message)),
+  query(`CREATE TABLE IF NOT EXISTS event_reminders_sent (
+           event_id INT NOT NULL REFERENCES group_events(id) ON DELETE CASCADE,
+           user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+           sent_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+           PRIMARY KEY (event_id, user_id))`)
+    .catch(e => console.error('[migrate] event_reminders_sent error:', e.message)),
 ]);
 
 // ---- Email notification prefs column ----
@@ -371,46 +382,22 @@ function isValidPassword(pw) { return typeof pw === 'string' && pw.length >= 8; 
 
 // ---- Email helpers ----
 
-// Format a Date for .ics (YYYYMMDDTHHMMSSZ)
-function toICSDate(date) {
-  return new Date(date).toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
-}
-
-// Generate an .ics calendar invite string
-function buildICS({ uid, summary, dtstart, dtend, location, description, organizer }) {
-  const now = toICSDate(new Date());
-  return [
-    'BEGIN:VCALENDAR',
-    'VERSION:2.0',
-    'PRODID:-//FitFlex//FitFlex//EN',
-    'CALSCALE:GREGORIAN',
-    'METHOD:REQUEST',
-    'BEGIN:VEVENT',
-    `UID:${uid}@fitflex.app`,
-    `DTSTAMP:${now}`,
-    `DTSTART:${toICSDate(dtstart)}`,
-    `DTEND:${toICSDate(dtend)}`,
-    `SUMMARY:${summary}`,
-    location ? `LOCATION:${location}` : '',
-    description ? `DESCRIPTION:${description.replace(/\n/g, '\\n')}` : '',
-    organizer ? `ORGANIZER;CN="${organizer.name}":mailto:${organizer.email}` : '',
-    'END:VEVENT',
-    'END:VCALENDAR',
-  ].filter(Boolean).join('\r\n');
-}
-
 // Send an email via Resend (gracefully no-ops if not configured)
-async function sendEmail({ to, subject, html, icsContent }) {
+// ics: { content, filename } — a calendar file to attach.
+async function sendEmail({ to, subject, html, ics }) {
+  if (!to) return;
   if (!resend) {
     console.log(`[email] Not configured — would have sent to ${to}: ${subject}`);
+    if (process.env.NODE_ENV === 'test') outbox.push({ to, subject, html, ics });
     return;
   }
   try {
     const payload = { from: FROM_EMAIL, to: Array.isArray(to) ? to : [to], subject, html };
-    if (icsContent) {
+    if (ics) {
       payload.attachments = [{
-        filename: 'event.ics',
-        content: Buffer.from(icsContent).toString('base64'),
+        filename: ics.filename,
+        content: Buffer.from(ics.content).toString('base64'),
+        contentType: 'text/calendar; charset=utf-8; method=PUBLISH',
       }];
     }
     await resend.emails.send(payload);
@@ -419,57 +406,59 @@ async function sendEmail({ to, subject, html, icsContent }) {
   }
 }
 
-// Booking confirmation email (sent to user + studio)
-async function sendBookingConfirmation({ userEmail, userName, studioEmail, studioName, className, datetime, location, creditCost, bookingId, emailUser = true }) {
+// Booking confirmation email (sent to user + studio), each with the class to add to a calendar.
+async function sendBookingConfirmation({ userEmail, userName, studioEmail, studioName, className, datetime, location, creditCost, classId, emailUser = true }) {
   const classDate = new Date(datetime);
-  const classEnd = new Date(classDate.getTime() + 60 * 60 * 1000); // assume 1hr
+  const classEnd = new Date(classDate.getTime() + 60 * 60 * 1000); // classes have no length yet: 1 h
   const friendlyDate = classDate.toLocaleDateString('en-US', { timeZone: ISRAEL_TZ, weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
   const friendlyTime = classDate.toLocaleTimeString('en-US', { timeZone: ISRAEL_TZ, hour: '2-digit', minute: '2-digit' });
+  const credits = Number(creditCost) > 0 ? `<p style="color:#555">Credits used: <strong>${esc(creditCost)}</strong></p>` : '';
 
-  const icsContent = buildICS({
-    uid: `booking-${bookingId}`,
-    summary: `${className} @ ${studioName}`,
-    dtstart: classDate,
-    dtend: classEnd,
-    location: location || studioName,
-    description: `FitFlex class booked by ${userName}.\nCredits used: ${creditCost}`,
-    organizer: { name: studioName, email: studioEmail },
-  });
+  // The member's event. The studio's has the class's own uid, so every booking's file updates
+  // one calendar event instead of adding one per attendee.
+  const user = calendarParts({
+    uid: `class-${classId}-user`, summary: `${className} @ ${studioName}`, start: classDate, end: classEnd,
+    location: location || studioName, description: 'Booked on FitFlex.',
+  }, { esc });
+  const studio = calendarParts({
+    uid: `class-${classId}`, summary: className, start: classDate, end: classEnd,
+    location: location || studioName, description: 'Your class on FitFlex.',
+  }, { esc });
 
   const userHtml = `
     <div style="font-family:sans-serif;max-width:520px;margin:0 auto;color:#1a1a1a">
-      <h2 style="color:#2563eb">Booking Confirmed! 🎉</h2>
+      <h2 style="color:${BRAND.accent}">Booking confirmed 🎉</h2>
       <p>Hi ${esc(userName)}, you're all set for:</p>
-      <div style="background:#f0f7ff;border-radius:12px;padding:16px;margin:16px 0">
+      <div style="background:${BRAND.soft};border-radius:12px;padding:16px;margin:16px 0">
         <p style="margin:0 0 6px"><strong>${esc(className)}</strong></p>
         <p style="margin:0 0 4px;color:#555">📍 ${esc(studioName)}${location ? ' · ' + esc(location) : ''}</p>
         <p style="margin:0 0 4px;color:#555">📅 ${friendlyDate}</p>
         <p style="margin:0;color:#555">🕐 ${friendlyTime}</p>
       </div>
-      <p style="color:#555">Credits used: <strong>${creditCost}</strong></p>
-      <p style="color:#888;font-size:13px">The .ics file attached to this email lets you add the class to Google Calendar, Apple Calendar, or Outlook.</p>
+      ${credits}${user.button}
       <hr style="border:none;border-top:1px solid #eee;margin:24px 0">
       <p style="color:#aaa;font-size:12px">FitFlex — your fitness marketplace</p>
     </div>`;
 
   const studioHtml = `
     <div style="font-family:sans-serif;max-width:520px;margin:0 auto;color:#1a1a1a">
-      <h2 style="color:#2563eb">New Booking 📋</h2>
+      <h2 style="color:${BRAND.accent}">New booking 📋</h2>
       <p><strong>${esc(userName)}</strong> has booked a spot in:</p>
-      <div style="background:#f0f7ff;border-radius:12px;padding:16px;margin:16px 0">
+      <div style="background:${BRAND.soft};border-radius:12px;padding:16px;margin:16px 0">
         <p style="margin:0 0 6px"><strong>${esc(className)}</strong></p>
         <p style="margin:0 0 4px;color:#555">📅 ${friendlyDate}</p>
         <p style="margin:0;color:#555">🕐 ${friendlyTime}</p>
       </div>
+      ${studio.button}
       <hr style="border:none;border-top:1px solid #eee;margin:24px 0">
       <p style="color:#aaa;font-size:12px">FitFlex — your fitness marketplace</p>
     </div>`;
 
   await Promise.all([
     emailUser
-      ? sendEmail({ to: userEmail, subject: `Booking confirmed: ${esc(className)}`, html: userHtml, icsContent })
+      ? sendEmail({ to: userEmail, subject: oneLine(`Booking confirmed: ${className}`), html: userHtml, ics: user.ics })
       : null,
-    sendEmail({ to: studioEmail, subject: `New booking: ${esc(className)} — ${esc(userName)}`, html: studioHtml }),
+    sendEmail({ to: studioEmail, subject: oneLine(`New booking: ${className} — ${userName}`), html: studioHtml, ics: studio.ics }),
   ]);
 }
 
@@ -478,25 +467,28 @@ async function sendCancellationNotice({ userEmail, userName, studioEmail, studio
   const classDate = new Date(datetime);
   const friendlyDate = classDate.toLocaleDateString('en-US', { timeZone: ISRAEL_TZ, weekday: 'long', month: 'long', day: 'numeric' });
   const friendlyTime = classDate.toLocaleTimeString('en-US', { timeZone: ISRAEL_TZ, hour: '2-digit', minute: '2-digit' });
+  const n = Number(creditCost) || 0;
+  const refund = n > 0 ? `<p style="color:#555"><strong>${n} credit${n !== 1 ? 's' : ''}</strong> ${n !== 1 ? 'have' : 'has'} been refunded to your account.</p>` : '';
 
   const userHtml = `
     <div style="font-family:sans-serif;max-width:520px;margin:0 auto;color:#1a1a1a">
-      <h2 style="color:#dc2626">Booking Cancelled</h2>
+      <h2 style="color:${BRAND.danger}">Booking cancelled</h2>
       <p>Hi ${esc(userName)}, your booking has been cancelled:</p>
-      <div style="background:#fef2f2;border-radius:12px;padding:16px;margin:16px 0">
+      <div style="background:${BRAND.dangerSoft};border-radius:12px;padding:16px;margin:16px 0">
         <p style="margin:0 0 6px"><strong>${esc(className)}</strong> @ ${esc(studioName)}</p>
         <p style="margin:0 0 4px;color:#555">📅 ${friendlyDate} · ${friendlyTime}</p>
       </div>
-      <p style="color:#555"><strong>${creditCost} credit${creditCost !== 1 ? 's' : ''}</strong> have been refunded to your account.</p>
+      ${refund}
+      <p style="color:#888;font-size:13px">If you added it to your calendar, you can delete it there.</p>
       <hr style="border:none;border-top:1px solid #eee;margin:24px 0">
       <p style="color:#aaa;font-size:12px">FitFlex — your fitness marketplace</p>
     </div>`;
 
   const studioHtml = `
     <div style="font-family:sans-serif;max-width:520px;margin:0 auto;color:#1a1a1a">
-      <h2 style="color:#dc2626">Booking Cancelled</h2>
+      <h2 style="color:${BRAND.danger}">Booking cancelled</h2>
       <p><strong>${esc(userName)}</strong> has cancelled their booking for:</p>
-      <div style="background:#fef2f2;border-radius:12px;padding:16px;margin:16px 0">
+      <div style="background:${BRAND.dangerSoft};border-radius:12px;padding:16px;margin:16px 0">
         <p style="margin:0 0 6px"><strong>${esc(className)}</strong></p>
         <p style="margin:0;color:#555">📅 ${friendlyDate} · ${friendlyTime}</p>
       </div>
@@ -506,9 +498,9 @@ async function sendCancellationNotice({ userEmail, userName, studioEmail, studio
 
   await Promise.all([
     emailUser
-      ? sendEmail({ to: userEmail, subject: `Booking cancelled: ${className}`, html: userHtml })
+      ? sendEmail({ to: userEmail, subject: oneLine(`Booking cancelled: ${className}`), html: userHtml })
       : null,
-    sendEmail({ to: studioEmail, subject: `Cancellation: ${className} — ${userName}`, html: studioHtml }),
+    sendEmail({ to: studioEmail, subject: oneLine(`Cancellation: ${className} — ${userName}`), html: studioHtml }),
   ]);
 }
 
@@ -846,12 +838,12 @@ app.post('/api/book', requireUser, writeLimiter, async (req, res) => {
   const userId = req.user.id; // never trust a user_id from the body
   if (!Number.isInteger(classId)) return res.status(400).json({ error: 'class_id is required' });
   try {
-    const { cls, user, bookingId } = await withTransaction(async (client) => {
+    const { cls, user } = await withTransaction(async (client) => {
       // Lock the class row: concurrent bookings for the same class queue up here,
       // so the capacity count below can't be raced.
       const clsRes = await client.query(
         `SELECT c.id, c.name, c.datetime, c.credit_cost, c.capacity,
-                s.id AS studio_id, s.name AS studio_name, s.email AS studio_email, s.location
+                s.id AS studio_id, s.name AS studio_name, s.email AS studio_email, s.location, s.city
            FROM classes c JOIN studios s ON s.id = c.studio_id WHERE c.id=$1
             FOR UPDATE OF c`,
         [classId]
@@ -905,9 +897,9 @@ app.post('/api/book', requireUser, writeLimiter, async (req, res) => {
       studioName: cls.studio_name,
       className: cls.name,
       datetime: cls.datetime,
-      location: cls.location,
+      location: [cls.location, cls.city].filter(Boolean).join(', '),
       creditCost: cls.credit_cost,
-      bookingId,
+      classId: cls.id,
       emailUser: user.email_prefs?.bookings !== false,
     }).catch(err => console.error('[email] booking confirmation failed:', err));
 
@@ -1252,9 +1244,9 @@ app.post('/api/classes/:classId/message', requireAuth, writeLimiter, async (req,
 
     const html = `
       <div style="font-family:sans-serif;max-width:520px;margin:0 auto;color:#1a1a1a">
-        <h2 style="color:#2563eb">Message from ${esc(cls.studio_name)} 📣</h2>
+        <h2 style="color:${BRAND.accent}">Message from ${esc(cls.studio_name)} 📣</h2>
         <p>You have a message regarding your upcoming class:</p>
-        <div style="background:#f0f7ff;border-radius:12px;padding:16px;margin:16px 0">
+        <div style="background:${BRAND.soft};border-radius:12px;padding:16px;margin:16px 0">
           <p style="margin:0 0 6px"><strong>${esc(cls.name)}</strong></p>
           <p style="margin:0;color:#555">📅 ${friendlyDate} · ${friendlyTime}</p>
         </div>
@@ -1281,7 +1273,7 @@ app.post('/api/classes/:classId/message', requireAuth, writeLimiter, async (req,
 
       // Email (respect user's notification preference)
       if (user.email_prefs?.messages !== false) {
-        await sendEmail({ to: user.email, subject: `Message from ${cls.studio_name}: ${cls.name}`, html });
+        await sendEmail({ to: user.email, subject: oneLine(`Message from ${cls.studio_name}: ${cls.name}`), html });
         emailsSent++;
       }
 
@@ -1512,8 +1504,32 @@ app.delete('/api/slots/:id', requireAuth, async (req, res) => {
     const owner = await query('SELECT studio_id FROM appointment_slots WHERE id=$1', [slotId]);
     if (!owner.rows.length) return res.status(404).json({ error: 'Slot not found' });
     if (!ownsStudio(req, owner.rows[0].studio_id)) return res.status(403).json(FORBIDDEN);
-    await query('DELETE FROM appointment_slots WHERE id=$1', [slotId]);
-    res.json({ ok: true });
+    const mail = await studioProfile.slotEmailRows(slotId);
+    // Members who had booked it get their credits back and are told; before, the booking
+    // just disappeared with the slot.
+    await withTransaction(async (client) => {
+      const del = await client.query(
+        `DELETE FROM slot_bookings sb USING appointment_slots s
+          WHERE sb.slot_id=$1 AND s.id=sb.slot_id
+         RETURNING sb.user_id, GREATEST(COALESCE(sb.credits_paid, s.credit_cost, 0), 0) AS refund`,
+        [slotId]
+      );
+      for (const b of del.rows) {
+        await client.query('UPDATE users SET credits=credits+$1 WHERE id=$2', [b.refund, b.user_id]);
+      }
+      await client.query('DELETE FROM appointment_slots WHERE id=$1', [slotId]);
+    });
+    for (const m of mail) {
+      await createNotification({
+        recipientType: 'user', recipientId: m.user_id, type: 'cancellation',
+        title: `${m.studio_name} cancelled your appointment`, body: 'Any credits you paid have been refunded.',
+      });
+    }
+    if (mail.length) {
+      await studioProfile.notifyCancellation(mail, 'studio')
+        .catch(err => console.error('[email] slot cancellation email error:', err.message));
+    }
+    res.json({ ok: true, cancelled: mail.length });
   } catch (e) {
     res.status(500).json({ error: 'Server error' });
   }
@@ -1563,11 +1579,11 @@ app.post('/api/slots/:id/book', requireUser, writeLimiter, async (req, res) => {
       title: `Appointment booked: ${friendlyTime}`,
       body: `${userNameRes.rows[0]?.name} booked a ${s.duration_minutes}min appointment slot.`,
     });
-    // The member's language (for the reminder email) and an email to the studio.
-    // Neither may fail the booking, which is already done.
+    // The member's language (for their emails), then a confirmation to the member and an
+    // email to the studio. Neither may fail the booking, which is already done.
     try {
       await studioProfile.recordBookingLang(slotId, userId, bookingLang(req));
-      await studioProfile.notifyStudioOfBooking(slotId, userId);
+      await studioProfile.notifyBooking(slotId, userId);
     } catch (err) {
       console.error('[email] slot booking email error:', err.message);
     }
@@ -1586,6 +1602,8 @@ app.delete('/api/slots/:id/book', requireUser, writeLimiter, async (req, res) =>
   const userId = req.user.id;
   if (!Number.isInteger(slotId)) return res.status(400).json({ error: 'Invalid slot id' });
   try {
+    // Read the emails' details first: the booking (and the member's language) is about to go.
+    const mail = await studioProfile.slotEmailRows(slotId, [userId]);
     await withTransaction(async (client) => {
       // Refund ONLY if a booking row was actually deleted. Previously the refund
       // ran unconditionally, so repeating this call minted unlimited credits.
@@ -1600,6 +1618,14 @@ app.delete('/api/slots/:id/book', requireUser, writeLimiter, async (req, res) =>
       const refund = Math.max(0, del.rows[0].refund ?? 0);
       await client.query('UPDATE users SET credits=credits+$1 WHERE id=$2', [refund, userId]);
     });
+    if (mail[0]) {
+      await createNotification({
+        recipientType: 'studio', recipientId: mail[0].studio_id, type: 'cancellation',
+        title: 'Appointment cancelled', body: `${mail[0].user_name} cancelled their appointment.`,
+      });
+      await studioProfile.notifyCancellation(mail, 'member')
+        .catch(err => console.error('[email] slot cancellation email error:', err.message));
+    }
     res.json({ ok: true });
   } catch (e) {
     if (e instanceof HttpError) return res.status(e.status).json({ error: e.message });
@@ -2312,12 +2338,12 @@ app.post('/api/studios/:studioId/enquire', requireUser, async (req, res) => {
     // Also send email to studio (non-blocking)
     sendEmail({
       to: (await query('SELECT email FROM studios WHERE id=$1', [studioId])).rows[0]?.email,
-      subject: `New enquiry from ${esc(user.name)}`,
+      subject: oneLine(`New enquiry from ${user.name}`),
       html: `
         <div style="font-family:sans-serif;max-width:520px;margin:0 auto;color:#1a1a1a">
-          <h2 style="color:#2563eb">New Enquiry 💬</h2>
+          <h2 style="color:${BRAND.accent}">New Enquiry 💬</h2>
           <p><strong>${esc(user.name)}</strong> (${esc(user.email)}) sent you an enquiry:</p>
-          <div style="background:#f0f7ff;border-radius:12px;padding:16px;margin:16px 0">
+          <div style="background:${BRAND.soft};border-radius:12px;padding:16px;margin:16px 0">
             <p style="white-space:pre-wrap;margin:0">${esc(message.trim())}</p>
           </div>
           <p style="color:#888;font-size:13px">Reply directly to ${esc(user.email)}</p>
@@ -2782,12 +2808,12 @@ app.post('/api/groups/:id/broadcast', requireUser, async (req, res) => {
       });
       await sendEmail({
         to: m.email,
-        subject: `Message from ${esc(groupName)}`,
+        subject: oneLine(`Message from ${groupName}`),
         html: `
           <div style="font-family:sans-serif;max-width:520px;margin:0 auto;color:#1a1a1a">
-            <h2 style="color:#2563eb">📢 Message from ${esc(groupName)}</h2>
+            <h2 style="color:${BRAND.accent}">📢 Message from ${esc(groupName)}</h2>
             <p><strong>${esc(senderName)}</strong> sent a message to the group:</p>
-            <div style="background:#f0f7ff;border-radius:12px;padding:16px;margin:16px 0">
+            <div style="background:${BRAND.soft};border-radius:12px;padding:16px;margin:16px 0">
               <p style="white-space:pre-wrap;margin:0">${esc(content.trim())}</p>
             </div>
             <hr style="border:none;border-top:1px solid #eee;margin:24px 0">
@@ -2985,9 +3011,9 @@ app.post('/auth/request-password-reset', resetLimiter, async (req, res) => {
       const resetLink = `${process.env.FRONTEND_URL || 'http://localhost:5173'}/reset?token=${token}&type=studio`;
       const html = `
         <div style="font-family:sans-serif;max-width:520px;margin:0 auto;color:#1a1a1a">
-          <h2 style="color:#2563eb">Reset your password</h2>
+          <h2 style="color:${BRAND.accent}">Reset your password</h2>
           <p>Hi ${esc(studio.name)}, click below to reset your FitFlex studio password. Expires in 30 minutes.</p>
-          <a href="${resetLink}" style="display:inline-block;background:#2563eb;color:#fff;padding:12px 24px;border-radius:8px;text-decoration:none;font-weight:600;margin:16px 0">Reset Password</a>
+          <a href="${resetLink}" style="display:inline-block;background:${BRAND.accent};color:#fff;padding:12px 24px;border-radius:999px;text-decoration:none;font-weight:600;margin:16px 0">Reset Password</a>
           <hr style="border:none;border-top:1px solid #eee;margin:24px 0">
           <p style="color:#aaa;font-size:12px">FitFlex — your fitness marketplace</p>
         </div>`;
@@ -3015,10 +3041,10 @@ app.post('/auth/request-password-reset', resetLimiter, async (req, res) => {
       // Send reset email
       const html = `
         <div style="font-family:sans-serif;max-width:520px;margin:0 auto;color:#1a1a1a">
-          <h2 style="color:#2563eb">Reset your password</h2>
+          <h2 style="color:${BRAND.accent}">Reset your password</h2>
           <p>Hi ${esc(userName)}, we received a request to reset your FitFlex password.</p>
           <p>Click the button below to set a new password. This link expires in 30 minutes.</p>
-          <a href="${resetLink}" style="display:inline-block;background:#2563eb;color:#fff;padding:12px 24px;border-radius:8px;text-decoration:none;font-weight:600;margin:16px 0">
+          <a href="${resetLink}" style="display:inline-block;background:${BRAND.accent};color:#fff;padding:12px 24px;border-radius:999px;text-decoration:none;font-weight:600;margin:16px 0">
             Reset Password
           </a>
           <p style="color:#888;font-size:13px">If you didn't request this, you can safely ignore this email.</p>
@@ -3075,28 +3101,36 @@ app.post('/auth/reset-password', resetLimiter, async (req, res) => {
 
 async function sendEventReminders() {
   try {
+    // Recording the reminder and selecting it is one statement: each member is reminded once.
     const r = await query(
-      `SELECT ge.id, ge.title, ge.datetime, ge.location,
-              g.name AS group_name,
+      `WITH due AS (
+         INSERT INTO event_reminders_sent (event_id, user_id)
+         SELECT ge.id, gm.user_id
+           FROM group_events ge
+           JOIN group_members gm ON gm.group_id = ge.group_id
+           JOIN users u ON u.id = gm.user_id
+          WHERE ge.datetime > NOW() + INTERVAL '1 hour' AND ge.datetime <= NOW() + INTERVAL '25 hours'
+            AND COALESCE((u.email_prefs->>'reminders')::boolean, true)
+         ON CONFLICT DO NOTHING
+         RETURNING event_id, user_id)
+       SELECT ge.id, ge.title, ge.datetime, ge.location, g.name AS group_name,
               u.name AS user_name, u.email AS user_email
-         FROM group_events ge
+         FROM due
+         JOIN group_events ge ON ge.id = due.event_id
          JOIN groups g ON g.id = ge.group_id
-         JOIN group_members gm ON gm.group_id = ge.group_id
-         JOIN users u ON u.id = gm.user_id
-        WHERE ge.datetime BETWEEN NOW() + INTERVAL '23 hours' AND NOW() + INTERVAL '25 hours'
-          AND COALESCE((u.email_prefs->>'reminders')::boolean, true)`,
+         JOIN users u ON u.id = due.user_id`,
       []
     );
-    if (!r.rows.length) return;
+    if (!r.rows.length) return 0;
     console.log(`[cron] Sending 24h event reminders for ${r.rows.length} attendee(s)`);
     await Promise.all(r.rows.map(row => {
       const friendlyDate = new Date(row.datetime).toLocaleDateString('en-US', { timeZone: ISRAEL_TZ, weekday: 'long', month: 'long', day: 'numeric' });
       const friendlyTime = new Date(row.datetime).toLocaleTimeString('en-US', { timeZone: ISRAEL_TZ, hour: '2-digit', minute: '2-digit' });
       const html = `
         <div style="font-family:sans-serif;max-width:520px;margin:0 auto;color:#1a1a1a">
-          <h2 style="color:#2563eb">Event reminder ⏰</h2>
+          <h2 style="color:${BRAND.accent}">Event reminder ⏰</h2>
           <p>Hi ${esc(row.user_name)}, your group event is tomorrow!</p>
-          <div style="background:#f0f7ff;border-radius:12px;padding:16px;margin:16px 0">
+          <div style="background:${BRAND.soft};border-radius:12px;padding:16px;margin:16px 0">
             <p style="margin:0 0 6px"><strong>${esc(row.title)}</strong></p>
             <p style="margin:0 0 4px;color:#555">👥 ${esc(row.group_name)}</p>
             <p style="margin:0 0 4px;color:#555">📅 ${friendlyDate}</p>
@@ -3106,8 +3140,9 @@ async function sendEventReminders() {
           <hr style="border:none;border-top:1px solid #eee;margin:24px 0">
           <p style="color:#aaa;font-size:12px">FitFlex — your fitness marketplace</p>
         </div>`;
-      return sendEmail({ to: row.user_email, subject: `Reminder: ${esc(row.title)} is tomorrow`, html });
+      return sendEmail({ to: row.user_email, subject: oneLine(`Reminder: ${row.title} is tomorrow`), html });
     }));
+    return r.rows.length;
   } catch (e) {
     console.error('[cron] Event reminder error:', e);
   }
@@ -3115,18 +3150,21 @@ async function sendEventReminders() {
 
 async function sendClassReminders() {
   try {
+    // Each booking is claimed (reminder_sent_at set) in the statement that selects it, so it is
+    // reminded once, also across restarts. 1–25 h ahead, for bookings made 12 h or more before.
     const r = await query(
-      `SELECT c.id, c.name AS class_name, c.datetime, s.name AS studio_name, s.location,
-              u.name AS user_name, u.email AS user_email
-         FROM classes c
-         JOIN studios s ON s.id = c.studio_id
-         JOIN bookings b ON b.class_id = c.id
-         JOIN users u ON u.id = b.user_id
-        WHERE c.datetime BETWEEN NOW() + INTERVAL '23 hours' AND NOW() + INTERVAL '25 hours'
-          AND COALESCE((u.email_prefs->>'reminders')::boolean, true)`,
+      `UPDATE bookings b SET reminder_sent_at = now()
+         FROM classes c, studios s, users u
+        WHERE c.id = b.class_id AND s.id = c.studio_id AND u.id = b.user_id
+          AND b.reminder_sent_at IS NULL
+          AND c.datetime > NOW() + INTERVAL '1 hour' AND c.datetime <= NOW() + INTERVAL '25 hours'
+          AND COALESCE(b.timestamp, NOW() - INTERVAL '1 day') <= c.datetime - INTERVAL '12 hours'
+          AND COALESCE((u.email_prefs->>'reminders')::boolean, true)
+      RETURNING c.id, c.name AS class_name, c.datetime, s.name AS studio_name, s.location,
+                u.name AS user_name, u.email AS user_email`,
       []
     );
-    if (!r.rows.length) return;
+    if (!r.rows.length) return 0;
     console.log(`[cron] Sending 24h reminders for ${r.rows.length} booking(s)`);
     await Promise.all(r.rows.map(row => {
       const friendlyDate = new Date(row.datetime).toLocaleDateString('en-US', { timeZone: ISRAEL_TZ,
@@ -3137,9 +3175,9 @@ async function sendClassReminders() {
       });
       const html = `
         <div style="font-family:sans-serif;max-width:520px;margin:0 auto;color:#1a1a1a">
-          <h2 style="color:#2563eb">Class reminder ⏰</h2>
+          <h2 style="color:${BRAND.accent}">Class reminder ⏰</h2>
           <p>Hi ${esc(row.user_name)}, your class is tomorrow!</p>
-          <div style="background:#f0f7ff;border-radius:12px;padding:16px;margin:16px 0">
+          <div style="background:${BRAND.soft};border-radius:12px;padding:16px;margin:16px 0">
             <p style="margin:0 0 6px"><strong>${esc(row.class_name)}</strong></p>
             <p style="margin:0 0 4px;color:#555">📍 ${esc(row.studio_name)}${row.location ? ' · ' + esc(row.location) : ''}</p>
             <p style="margin:0 0 4px;color:#555">📅 ${friendlyDate}</p>
@@ -3151,10 +3189,11 @@ async function sendClassReminders() {
         </div>`;
       return sendEmail({
         to: row.user_email,
-        subject: `Reminder: ${row.class_name} is tomorrow`,
+        subject: oneLine(`Reminder: ${row.class_name} is tomorrow`),
         html,
       });
     }));
+    return r.rows.length;
   } catch (e) {
     console.error('[cron] Reminder error:', e);
   }
@@ -3278,7 +3317,7 @@ const garminReady = Promise.all([
 
 // ---- Start ----
 // Exported for tests; only listen when run directly (`node server.js`).
-module.exports = { app, pool, schemaReady, runningReady, garminReady, studioReady, studioProfile, blogReady, esc };
+module.exports = { app, pool, schemaReady, runningReady, garminReady, studioReady, studioProfile, blogReady, esc, sendClassReminders, sendEventReminders };
 if (require.main === module) app.listen(port, '0.0.0.0', () => {
   console.log(`FitFlex backend running on http://0.0.0.0:${port}`);
   console.log(resend
