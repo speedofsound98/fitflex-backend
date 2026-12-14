@@ -89,7 +89,7 @@ const newObjectsPresent = async () => {
   if (pc.rows[0].n !== BLOG_COLS.length || pi.rows[0].n !== BLOG_INDEXES.length) return false;
   return (await db.query('SELECT count(*)::int AS n FROM studios WHERE slug IS NULL')).rows[0].n === 0;
 };
-const STUDIO_COLS = ['slug', 'name_he', 'tagline_he', 'about_he', 'location_he', 'city_he', 'services', 'updated_at'];
+const STUDIO_COLS = ['slug', 'name_he', 'tagline_he', 'about_he', 'location_he', 'city_he', 'gender_he', 'services', 'updated_at'];
 // Studio profile 2.0 (studio-profile.js)
 const PROFILE_COLS = ['opening_hours', 'session_minutes', 'service_details', 'languages', 'bring', 'bring_he', 'step_free',
   'floor', 'floor_he', 'parking', 'parking_he', 'access_notes', 'access_notes_he', 'neighbourhood_he', 'contact'];
@@ -263,7 +263,7 @@ test('first production start: no startup errors, the new tables exist, existing 
   assert.deepEqual(removed, [], 'pre-existing schema objects changed');
   const added = now.filter((x) => !preSchema.includes(x));
   for (const x of added) {
-    assert.match(x, /run_routes|run_activities|garmin_|users\.running_prefs|studio_slug_history|uq_studios_slug|studios\.(slug|name_he|tagline_he|about_he|location_he|city_he|services|updated_at|opening_hours|session_minutes|service_details|languages|bring|bring_he|step_free|floor|floor_he|parking|parking_he|access_notes|access_notes_he|neighbourhood_he|contact) |slot_bookings\.(lang|reminder_sent_at) |blog_posts\.(lang|translation_of|studio_id|updated_at) |uq_blog_posts_translation_of|idx_blog_posts_studio|blog_posts blog_posts_(lang_check|translation_of_fkey|studio_id_fkey) /, `unexpected schema change: ${x}`);
+    assert.match(x, /run_routes|run_activities|garmin_|users\.running_prefs|studio_slug_history|uq_studios_slug|studios\.(slug|name_he|tagline_he|about_he|location_he|city_he|gender_he|services|updated_at|opening_hours|session_minutes|service_details|languages|bring|bring_he|step_free|floor|floor_he|parking|parking_he|access_notes|access_notes_he|neighbourhood_he|contact) |studios studios_gender_he_check |slot_bookings\.(lang|reminder_sent_at) |blog_posts\.(lang|translation_of|studio_id|updated_at) |uq_blog_posts_translation_of|idx_blog_posts_studio|blog_posts blog_posts_(lang_check|translation_of_fkey|studio_id_fkey) /, `unexpected schema change: ${x}`);
   }
   // Every existing studio got a unique, name-based page address
   const slugs = (await db.query('SELECT slug FROM studios')).rows.map(r => r.slug);

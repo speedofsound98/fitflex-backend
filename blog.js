@@ -21,9 +21,18 @@
 //   PATCH  /api/admin/blog/:id                      update (admin)
 //   DELETE /api/admin/blog/:id                      delete (admin)
 //   PATCH  /api/admin/blog/:id/approve              publish a pending post (admin)
+//   GET    /api/studio/blog                         the signed-in studio's own posts
+//   POST   /api/studio/blog                         a studio writes a post about itself
+//   PATCH  /api/studio/blog/:id                     edit its own post
+//   DELETE /api/studio/blog/:id                     delete its own post
+//
+// Studios publish themselves: a verified studio's post goes live as soon as it asks to
+// publish; an unverified studio's post waits as 'pending' for the admin to approve.
+// A studio's post is always about that studio (studio_id = the studio) and signed with its
+// name; it can only edit and delete posts it wrote (author_type 'studio', author_id = it).
 //
 // Post HTML is sanitised on every write with an allowlist (cleanBlogHtml), so whatever is
-// stored is safe to render as-is, today by the admin and later by studios.
+// stored is safe to render as-is, whether the admin or a studio wrote it.
 
 const sanitizeHtml = require('sanitize-html');
 
@@ -139,6 +148,19 @@ function cleanPostBody(body, { creating }) {
   return { fields: f };
 }
 
+// What a studio may send: the post's text and links, and whether to publish. The studio,
+// author and status are set by the server (see the studio routes).
+const STUDIO_KEYS = ['title', 'slug', 'content', 'excerpt', 'cover_image', 'tags', 'lang', 'translation_of'];
+function cleanStudioBody(body, { creating }) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return { error: 'Send a JSON object' };
+  const picked = {};
+  for (const k of STUDIO_KEYS) if (k in body) picked[k] = body[k];
+  if ('publish' in body && typeof body.publish !== 'boolean') return { error: 'publish must be true or false' };
+  const out = cleanPostBody(picked, { creating });
+  if (out.error) return out;
+  return { fields: out.fields, publish: body.publish };
+}
+
 // Public shape of the counterpart / studio, as the post page and the crawler page need them.
 const postSelect = ({ publishedOnly }) => `
   SELECT p.*,
@@ -166,7 +188,7 @@ function shapePost(r, { full = true } = {}) {
   return out;
 }
 
-function registerBlog(app, { query, requireAdmin }) {
+function registerBlog(app, { query, requireAdmin, requireAuth, writeLimiter }) {
   const ready = (async () => {
     await query(`
       CREATE TABLE IF NOT EXISTS blog_posts (
@@ -257,15 +279,18 @@ function registerBlog(app, { query, requireAdmin }) {
 
   // Checks lang / translation_of / studio_id for a post (id null when creating).
   // Returns null when fine, or { status, error }.
-  async function checkLinks(id, lang, translationOf, studioId) {
+  // ownStudio (studio routes): the original must be a post about that studio.
+  async function checkLinks(id, lang, translationOf, studioId, ownStudio = null) {
     if (studioId) {
       const s = await query('SELECT 1 FROM studios WHERE id=$1', [studioId]);
       if (!s.rows.length) return { status: 404, error: 'Studio not found' };
     }
     if (translationOf) {
       if (id && translationOf === id) return { status: 400, error: 'A post cannot be a translation of itself' };
-      const o = await query('SELECT id, lang, translation_of FROM blog_posts WHERE id=$1', [translationOf]);
-      if (!o.rows.length) return { status: 404, error: 'The original post was not found' };
+      const o = await query('SELECT id, lang, translation_of, studio_id FROM blog_posts WHERE id=$1', [translationOf]);
+      if (!o.rows.length || (ownStudio && o.rows[0].studio_id !== ownStudio)) {
+        return { status: 404, error: 'The original post was not found' };
+      }
       const orig = o.rows[0];
       if (orig.translation_of) {
         return { status: 400, error: 'That post is itself a translation: link to its original instead' };
@@ -390,7 +415,110 @@ function registerBlog(app, { query, requireAdmin }) {
     }
   });
 
+  // ---------- studios write their own posts ----------
+
+  const studioOnly = (req, res, next) => requireAuth(req, res, () => {
+    if (req.user?.role !== 'studio' || !isId(req.user.id)) return res.status(403).json({ error: 'Forbidden' });
+    next();
+  });
+  const studioWrite = [writeLimiter, studioOnly];
+  const studioInfo = async (id) => (await query('SELECT id, name, verified FROM studios WHERE id=$1', [id])).rows[0];
+  // publish → live for a verified studio, waiting for the admin otherwise; no publish → draft.
+  const studioStatus = (publish, verified) => (publish ? (verified ? 'published' : 'pending') : 'draft');
+  const ownPost = async (id, studioId) => (await query(
+    `SELECT * FROM blog_posts WHERE id=$1 AND author_type='studio' AND author_id=$2`, [id, studioId])).rows[0];
+
+  app.get('/api/studio/blog', studioOnly, async (req, res) => {
+    try {
+      await ready;
+      const me = await studioInfo(req.user.id);
+      if (!me) return res.status(404).json({ error: 'Studio not found' });
+      // Its own posts, plus posts the admin wrote about it (read-only, so it can translate them).
+      const r = await query(`${ADMIN_SELECT} WHERE p.studio_id=$1 OR (p.author_type='studio' AND p.author_id=$1)
+                              ORDER BY p.created_at DESC`, [me.id]);
+      res.json({
+        verified: !!me.verified,
+        posts: r.rows.map(x => ({ ...shapePost(x), mine: x.author_type === 'studio' && x.author_id === me.id })),
+      });
+    } catch {
+      res.status(500).json({ error: 'Server error' });
+    }
+  });
+
+  app.post('/api/studio/blog', studioWrite, async (req, res) => {
+    const { error, fields: f, publish } = cleanStudioBody(req.body, { creating: true });
+    if (error) return res.status(400).json({ error });
+    try {
+      await ready;
+      const me = await studioInfo(req.user.id);
+      if (!me) return res.status(404).json({ error: 'Studio not found' });
+      const lang = f.lang || 'en';
+      const status = studioStatus(publish, me.verified);
+      const bad = await checkLinks(null, lang, f.translation_of || null, null, me.id);
+      if (bad) return res.status(bad.status).json({ error: bad.error });
+      const r = await query(
+        `INSERT INTO blog_posts (title, slug, content, excerpt, cover_image, tags, author_name, author_type, author_id,
+                                 status, published_at, lang, translation_of, studio_id, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,'studio',$8,$9,$10,$11,$12,$8,now()) RETURNING id`,
+        [f.title, f.slug, f.content || '', f.excerpt || '', f.cover_image || null, f.tags || [], me.name.slice(0, MAX.author_name),
+          me.id, status, status === 'published' ? new Date() : null, lang, f.translation_of || null]
+      );
+      const out = await query(`${ADMIN_SELECT} WHERE p.id=$1`, [r.rows[0].id]);
+      res.status(201).json({ post: { ...shapePost(out.rows[0]), mine: true } });
+    } catch (e) {
+      dbError(res, e);
+    }
+  });
+
+  app.patch('/api/studio/blog/:id', studioWrite, async (req, res) => {
+    const id = idParam(req.params.id);
+    if (!id) return res.status(404).json({ error: 'Post not found' });
+    const { error, fields: f, publish } = cleanStudioBody(req.body, { creating: false });
+    if (error) return res.status(400).json({ error });
+    try {
+      await ready;
+      const me = await studioInfo(req.user.id);
+      const cur = me && await ownPost(id, me.id);
+      if (!cur) return res.status(404).json({ error: 'Post not found' }); // not found = not yours
+      if ('title' in f && !f.title) return res.status(400).json({ error: 'title is required' });
+      const next = { ...cur, ...f };
+      // Without `publish`, a live post stays live only for a verified studio.
+      const wantLive = publish ?? (cur.status === 'published' || cur.status === 'pending');
+      next.status = studioStatus(wantLive, me.verified);
+      if (['lang', 'translation_of'].some(k => k in f)) {
+        const bad = await checkLinks(id, next.lang, next.translation_of, null, me.id);
+        if (bad) return res.status(bad.status).json({ error: bad.error });
+      }
+      const pub = next.status === 'published' ? (cur.published_at || new Date()) : null;
+      await query(
+        `UPDATE blog_posts SET title=$1, slug=$2, content=$3, excerpt=$4, cover_image=$5, tags=$6, status=$7,
+                published_at=$8, lang=$9, translation_of=$10, author_name=$11, updated_at=now()
+          WHERE id=$12 AND author_type='studio' AND author_id=$13`,
+        [next.title, next.slug, next.content, next.excerpt, next.cover_image, next.tags, next.status, pub,
+          next.lang, next.translation_of, me.name.slice(0, MAX.author_name), id, me.id]
+      );
+      const out = await query(`${ADMIN_SELECT} WHERE p.id=$1`, [id]);
+      res.json({ post: { ...shapePost(out.rows[0]), mine: true } });
+    } catch (e) {
+      dbError(res, e);
+    }
+  });
+
+  app.delete('/api/studio/blog/:id', studioWrite, async (req, res) => {
+    const id = idParam(req.params.id);
+    if (!id) return res.status(404).json({ error: 'Post not found' });
+    try {
+      await ready;
+      const r = await query(`DELETE FROM blog_posts WHERE id=$1 AND author_type='studio' AND author_id=$2 RETURNING id`,
+        [id, req.user.id]);
+      if (!r.rows.length) return res.status(404).json({ error: 'Post not found' });
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Server error' });
+    }
+  });
+
   return { ready };
 }
 
-module.exports = { registerBlog, cleanBlogHtml, cleanPostBody, validPostSlug, LANGS };
+module.exports = { registerBlog, cleanBlogHtml, cleanPostBody, cleanStudioBody, validPostSlug, LANGS };

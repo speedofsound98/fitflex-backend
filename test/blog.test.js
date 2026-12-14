@@ -269,3 +269,131 @@ test('a post address that is not a valid slug is a plain 404 (no DB error)', asy
     assert.equal((await request(app).get(`/api/blog/${s}`)).status, 404, s);
   }
 });
+
+// ---------- studios write their own posts ----------
+const jwt = require('jsonwebtoken');
+const tokenFor = (id, role = 'studio') => `Bearer ${jwt.sign({ id, role, email: 'x@test.dev' }, 'test-jwt-secret')}`;
+const asStudio = (id) => ({
+  list: () => request(app).get('/api/studio/blog').set('Authorization', tokenFor(id)),
+  create: (b) => request(app).post('/api/studio/blog').set('Authorization', tokenFor(id)).send(b),
+  patch: (pid, b) => request(app).patch(`/api/studio/blog/${pid}`).set('Authorization', tokenFor(id)).send(b),
+  del: (pid) => request(app).delete(`/api/studio/blog/${pid}`).set('Authorization', tokenFor(id)),
+});
+const setVerified = (id, v) => pool.query('UPDATE studios SET verified=$1 WHERE id=$2', [v, id]);
+// An earlier test deletes 'other'; the studio tests use their own second studio.
+let yogi;
+const yogiId = async () => yogi ?? (yogi = (await pool.query(
+  `INSERT INTO studios (name, email, password) VALUES ('Yogi Studio', 'y@test.dev', 'x') RETURNING id`)).rows[0].id);
+
+test('a verified studio publishes straight away, as itself and about itself', async () => {
+  await reset();
+  await setVerified(laurence, true);
+  const r = await asStudio(laurence).create({
+    title: 'What is shiatsu?', slug: 'studio-shiatsu', content: '<p>Hi</p><script>x</script>', publish: true,
+    // ignored: a studio can't pick another studio, author, status or type
+    studio_id: await yogiId(), author_name: 'Someone else', status: 'draft', author_type: 'admin',
+  });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  const p = r.body.post;
+  assert.equal(p.status, 'published');
+  assert.equal(p.studio_id, laurence);
+  assert.equal(p.author_name, 'Laurence Berman');
+  assert.equal(p.author_type, 'studio');
+  assert.equal(p.content, '<p>Hi</p>');
+  assert.ok(p.published_at);
+  const pub = await request(app).get('/api/blog/studio-shiatsu');
+  assert.equal(pub.status, 200);
+  assert.equal(pub.body.post.studio.slug, 'laurence-berman');
+  // A draft stays private
+  const d = await asStudio(laurence).create({ title: 'Draft', slug: 'studio-draft', publish: false });
+  assert.equal(d.body.post.status, 'draft');
+  assert.equal((await request(app).get('/api/blog/studio-draft')).status, 404);
+});
+
+test('an unverified studio\'s post waits for the admin; verifying later lets edits go live', async () => {
+  await reset();
+  await setVerified(await yogiId(), false);
+  const r = await asStudio(await yogiId()).create({ title: 'Yoga basics', slug: 'yoga-basics', publish: true });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  assert.equal(r.body.post.status, 'pending');
+  assert.equal((await request(app).get('/api/blog/yoga-basics')).status, 404);
+  // Editing keeps it waiting
+  assert.equal((await asStudio(await yogiId()).patch(r.body.post.id, { title: 'Yoga basics 2' })).body.post.status, 'pending');
+  // The admin approves it
+  await request(app).patch(`/api/admin/blog/${r.body.post.id}/approve`).set(ADMIN);
+  assert.equal((await request(app).get('/api/blog/yoga-basics')).status, 200);
+  // An unverified studio editing a live post sends it back for approval
+  assert.equal((await asStudio(await yogiId()).patch(r.body.post.id, { content: '<p>new</p>' })).body.post.status, 'pending');
+  // Once verified, publishing goes live
+  await setVerified(await yogiId(), true);
+  assert.equal((await asStudio(await yogiId()).patch(r.body.post.id, { publish: true })).body.post.status, 'published');
+  // Unpublish → draft
+  assert.equal((await asStudio(await yogiId()).patch(r.body.post.id, { publish: false })).body.post.status, 'draft');
+  await setVerified(await yogiId(), false);
+});
+
+test('a studio only sees, edits and deletes its own posts', async () => {
+  await reset();
+  await setVerified(laurence, true);
+  const mine = (await asStudio(laurence).create({ title: 'Mine', slug: 'laurence-own', publish: true })).body.post;
+  const theirs = (await asStudio(await yogiId()).create({ title: 'Theirs', slug: 'other-own', publish: false })).body.post;
+  const byAdmin = (await create({ title: 'By admin about Laurence', slug: 'admin-about-laurence', studio_id: laurence, status: 'published' })).body.post;
+  // Laurence sees her own post and the admin's post about her (read-only), not the other studio's
+  const l = await asStudio(laurence).list();
+  assert.equal(l.status, 200);
+  assert.equal(l.body.verified, true);
+  assert.deepEqual(l.body.posts.map(p => [p.slug, p.mine]).sort(), [['admin-about-laurence', false], ['laurence-own', true]]);
+  // Another studio's post, or the admin's: 404 for edit and delete; nothing changes
+  for (const id of [theirs.id, byAdmin.id]) {
+    assert.equal((await asStudio(laurence).patch(id, { title: 'hacked' })).status, 404);
+    assert.equal((await asStudio(laurence).del(id)).status, 404);
+  }
+  assert.equal((await pool.query('SELECT title FROM blog_posts WHERE id=$1', [theirs.id])).rows[0].title, 'Theirs');
+  assert.equal((await pool.query('SELECT count(*)::int n FROM blog_posts WHERE id=$1', [byAdmin.id])).rows[0].n, 1);
+  // Her own: delete works
+  assert.equal((await asStudio(laurence).del(mine.id)).status, 200);
+  assert.equal((await asStudio(laurence).del(mine.id)).status, 404);
+  // Members, logged-out visitors and bad ids
+  assert.equal((await request(app).get('/api/studio/blog').set('Authorization', tokenFor(laurence, 'user'))).status, 403);
+  assert.equal((await request(app).post('/api/studio/blog').send({ title: 'x', slug: 'xyz' })).status, 401);
+  assert.equal((await asStudio(laurence).patch('abc', { title: 'x' })).status, 404);
+  assert.equal((await asStudio(laurence).create({ title: 'x', slug: 'xyz', publish: 'yes' })).status, 400);
+  assert.equal((await asStudio(laurence).create({ title: '', slug: 'xyz' })).status, 400);
+  assert.equal((await asStudio(laurence).create({ title: 'Dup', slug: 'other-own' })).status, 409);
+});
+
+test('a studio translates its own posts, or the admin\'s posts about it, never another studio\'s', async () => {
+  await reset();
+  await setVerified(laurence, true);
+  const en = (await asStudio(laurence).create({ title: 'Shiatsu', slug: 'l-shiatsu', lang: 'en', publish: true })).body.post;
+  const he = await asStudio(laurence).create({ title: 'שיאצו', slug: 'l-shiatsu-he', lang: 'he', translation_of: en.id, publish: true });
+  assert.equal(he.status, 201, JSON.stringify(he.body));
+  assert.equal((await request(app).get('/api/blog/l-shiatsu')).body.post.translation.slug, 'l-shiatsu-he');
+  // The admin's post about her
+  const adminEn = (await create({ title: 'Admin EN', slug: 'admin-en', studio_id: laurence, status: 'published' })).body.post;
+  assert.equal((await asStudio(laurence).create({ title: 'תרגום', slug: 'admin-en-he', lang: 'he', translation_of: adminEn.id })).status, 201);
+  // Another studio's post, or a post about no studio: looks like it doesn't exist
+  const otherEn = (await asStudio(await yogiId()).create({ title: 'Other EN', slug: 'other-en' })).body.post;
+  const noStudio = (await create({ title: 'General', slug: 'general-en', status: 'published' })).body.post;
+  for (const id of [otherEn.id, noStudio.id, 999999]) {
+    const r = await asStudio(laurence).create({ title: 'x', slug: `tr-${id}`, lang: 'he', translation_of: id });
+    assert.equal(r.status, 404, String(id));
+  }
+  // The usual rules still apply
+  assert.equal((await asStudio(laurence).create({ title: 'x', slug: 'second-he', lang: 'he', translation_of: en.id })).status, 409);
+  assert.equal((await asStudio(laurence).create({ title: 'x', slug: 'same-lang', lang: 'en', translation_of: en.id })).status, 400);
+});
+
+test('studio gender_he: saved by the studio, validated, and public', async () => {
+  const tok = tokenFor(laurence);
+  const ok = await request(app).patch(`/api/studios/${laurence}`).set('Authorization', tok).send({ gender_he: 'f' });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.equal(ok.body.studio.gender_he, 'f');
+  assert.equal((await request(app).get('/api/studio-pages/laurence-berman')).body.studio.gender_he, 'f');
+  assert.equal((await request(app).get('/api/studios')).body.studios.find(s => s.id === laurence).gender_he, 'f');
+  for (const bad of ['female', 'x', 1, true]) {
+    assert.equal((await request(app).patch(`/api/studios/${laurence}`).set('Authorization', tok).send({ gender_he: bad })).status, 400, String(bad));
+  }
+  assert.equal((await request(app).patch(`/api/studios/${laurence}`).set('Authorization', tok).send({ gender_he: '' })).body.studio.gender_he, null);
+  await request(app).patch(`/api/studios/${laurence}`).set('Authorization', tok).send({ gender_he: 'f' });
+});

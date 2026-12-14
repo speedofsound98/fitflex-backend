@@ -574,7 +574,7 @@ app.get('/api/studios', async (req, res) => {
   try {
     const r = await query(
       `SELECT id, slug, name, name_he, city, city_he, neighbourhood, location, location_he, about, about_he, services,
-              verified, offers_appointments, opening_hour, closing_hour
+              verified, gender_he, offers_appointments, opening_hour, closing_hour
          FROM studios
         ORDER BY verified DESC, name ASC`
     );
@@ -2847,7 +2847,7 @@ ${blogUrls}
 });
 
 // Posts in English and Hebrew, linked to translations and studios (blog.js).
-const blog = registerBlog(app, { query, requireAdmin });
+const blog = registerBlog(app, { query, requireAdmin, requireAuth, writeLimiter });
 const blogReady = blog.ready.catch(e => console.error('[blog] table init error:', e.message));
 
 function requireAdmin(req, res, next) {
