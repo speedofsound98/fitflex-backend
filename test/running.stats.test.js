@@ -127,6 +127,8 @@ test('a user with zero runs gets all zeros and null best pace / longest', async 
     ytd: { distance_m: 0, runs: 0 },
     all: { distance_m: 0, runs: 0 },
     longest_m: null,
+    longest_id: null,
+    best_pace_id: null,
     best_pace_s_per_km: null,
   });
   assert.equal(body.tz, 'UTC');
