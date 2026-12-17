@@ -173,11 +173,11 @@ function registerRunningBests(app, { query, guard, validTz }) {
              FROM run_best_efforts b JOIN run_activities a ON a.id = b.activity_id
             WHERE b.user_id = $1),
          ranked AS (
-           SELECT e.*, ROW_NUMBER() OVER (PARTITION BY distance_key ORDER BY time_s, started_at) AS all_rank,
-                  CASE WHEN this_year THEN ROW_NUMBER() OVER (PARTITION BY distance_key, this_year ORDER BY time_s, started_at) END AS ytd_rank
+           SELECT e.*, ROW_NUMBER() OVER (PARTITION BY distance_key ORDER BY time_s, started_at, activity_id) AS all_rank,
+                  CASE WHEN this_year THEN ROW_NUMBER() OVER (PARTITION BY distance_key, this_year ORDER BY time_s, started_at, activity_id) END AS ytd_rank
              FROM e)
          SELECT * FROM ranked WHERE all_rank <= $3 OR ytd_rank <= $3
-          ORDER BY distance_key, time_s, started_at`,
+          ORDER BY distance_key, time_s, started_at, activity_id`,
         [uid, tz, TOP]);
       const totals = await query(
         `SELECT

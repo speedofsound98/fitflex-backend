@@ -119,9 +119,10 @@ test('whole-run efforts (no streams): only at the standard distance, up to 3% lo
 test('top 3 per distance, all time and this year, each linked to its run', async () => {
   const lastYear = new Date(new Date().getFullYear() - 1, 5, 1);
   const old = await addRun(me, { title: 'Old PR', km: 5, duration_s: 1200, streams: stream(5, 240), at: lastYear });
-  const a = await addRun(me, { title: 'Tempo', km: 10, duration_s: 2700, streams: stream(10, 270) });
-  const b = await addRun(me, { title: 'Easy', km: 6, duration_s: 1980, streams: stream(6, 330) });
-  const c = await addRun(me, { title: 'Parkrun', km: 5, duration_s: 1350 }); // manual, no streams
+  const day = (n) => new Date(Date.now() - n * 60e3); // distinct times, minutes apart (ties sort by date)
+  const a = await addRun(me, { title: 'Tempo', km: 10, duration_s: 2700, streams: stream(10, 270), at: day(5) });
+  const b = await addRun(me, { title: 'Easy', km: 6, duration_s: 1980, streams: stream(6, 330), at: day(4) });
+  const c = await addRun(me, { title: 'Parkrun', km: 5, duration_s: 1350, at: day(3) }); // manual, no streams; ties a, run later
   await addRun(me, { title: 'Slow', km: 5, duration_s: 1800, streams: stream(5, 360) });
   await addRun(other, { title: 'Not mine', km: 5, duration_s: 900, streams: stream(5, 180) });
 
