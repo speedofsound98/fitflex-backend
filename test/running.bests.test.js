@@ -166,3 +166,20 @@ test('bests are your own: members only, and other runners never get your run lin
   assert.equal(theirs.body.totals.longest_id, undefined);
   assert.equal(theirs.body.totals.best_pace_id, undefined);
 });
+
+test('efforts are moving time: a stop in the middle does not count', () => {
+  const { t, d } = stream(5, 300);
+  // A 10-minute stop at 2 km (same distance, the clock runs on).
+  const i = d.indexOf(2000);
+  const st = t.slice(0, i + 1).concat([t[i] + 600], t.slice(i + 1).map(x => x + 600));
+  const sd = d.slice(0, i + 1).concat([2000], d.slice(i + 1));
+  assert.equal(bestEfforts(st, sd)['5k'], 1500);
+});
+
+test('a one-second pause in the distance record (the watch, not a stop) still counts as running', () => {
+  // 1 km at 5:00/km sampled every second, with the distance repeated every 20th second.
+  const t = [], d = [];
+  for (let s = 0, m = 0; s <= 400; s++) { t.push(s); d.push(m); if (s % 20 !== 19) m += 1000 / 300 * 20 / 19; }
+  const e = bestEfforts(t, d);
+  assert.ok(Math.abs(e['1k'] - 300) <= 2, String(e['1k']));
+});

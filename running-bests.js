@@ -23,11 +23,14 @@ const VERSION = 1;
 const BATCH = 100;
 const MAX_BATCHES = 200;          // per request; a lifetime of runs is far below 20,000
 const GLITCH_MPS = 11;            // faster than this between two samples is a GPS jump, not running
+const STOP_MPS = 0.5;             // slower than this for STOP_S or longer is standing still: the clock stops
+const STOP_S = 10;                // (a watch often logs the same distance for a second while you run)
 const WHOLE_RUN_SLACK = 1.03;
 const TOP = 3;
 
 // One run's streams → { key: seconds } for each distance it contains. t (s, elapsed, never going
-// back) and d (m, cumulative) are parallel; null samples are skipped. A GPS jump splits the run
+// back) and d (m, cumulative) are parallel; null samples are skipped. Times are moving time, like
+// the run's own time: a stop (a traffic light, a pause) doesn't count. A GPS jump splits the run
 // into stretches, and no effort spans a jump.
 function bestEfforts(t, d) {
   const out = {};
@@ -40,16 +43,30 @@ function bestEfforts(t, d) {
     if (prev && (ti < prev[0] || di < prev[1])) continue;          // out of order: drop the sample
     pts.push([ti, di]);
   }
-  // Split at glitches.
+  // Moving clock: a run of slow steps lasting STOP_S or more is a stop and adds nothing; shorter
+  // ones count. Each point becomes [moving s, m]; stretches are split at glitches.
+  const moving = new Array(pts.length).fill(0);
+  let clock = 0;
+  for (let i = 1; i < pts.length;) {
+    const slow = (k) => { const dt = pts[k][0] - pts[k - 1][0]; return dt > 0 && (pts[k][1] - pts[k - 1][1]) / dt < STOP_MPS; };
+    if (!slow(i)) { clock += Math.max(0, pts[i][0] - pts[i - 1][0]); moving[i++] = clock; continue; }
+    let j = i;
+    while (j < pts.length && slow(j)) j++;          // steps i … j-1 are slow
+    const span = pts[j - 1][0] - pts[i - 1][0];
+    for (let k = i; k < j; k++) {
+      if (span < STOP_S) clock += pts[k][0] - pts[k - 1][0];
+      moving[k] = clock;
+    }
+    i = j;
+  }
   const stretches = [];
   let cur = [];
-  for (const p of pts) {
-    const prev = cur[cur.length - 1];
-    if (prev) {
-      const dt = p[0] - prev[0], dd = p[1] - prev[1];
+  for (let i = 0; i < pts.length; i++) {
+    if (i) {
+      const dt = pts[i][0] - pts[i - 1][0], dd = pts[i][1] - pts[i - 1][1];
       if (dd > 0 && (dt <= 0 || dd / dt > GLITCH_MPS)) { stretches.push(cur); cur = []; }
     }
-    cur.push(p);
+    cur.push([moving[i], pts[i][1]]);
   }
   stretches.push(cur);
 
