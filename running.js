@@ -12,6 +12,7 @@ const VISIBILITY = ['private', 'friends', 'public'];
 const DEFAULT_PREFS = { unit: 'km', weekly_goal_km: null, visibility: 'private' };
 const { rateLimit, MemoryStore } = require('express-rate-limit');
 const { registerRunningProfile } = require('./running-profile');
+const { registerRunningBests } = require('./running-bests');
 
 // Strict number parsing: real JSON numbers, or plain numeric strings (query params).
 // Number() alone would accept [5000], true, null and "" (→ 0); those are NaN here.
@@ -561,7 +562,9 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
          COALESCE(SUM(distance_m), 0) AS all_m,
          COUNT(*)                     AS all_runs,
          MAX(distance_m)              AS longest_m,
-         MIN(duration_s::float8 / distance_m) FILTER (WHERE distance_m >= 1000) AS best_pace_s_per_m
+         MIN(duration_s::float8 / distance_m) FILTER (WHERE distance_m >= 1000) AS best_pace_s_per_m,
+         (ARRAY_AGG(id ORDER BY distance_m DESC, started_at))[1] AS longest_id,
+         (ARRAY_AGG(id ORDER BY duration_s::float8 / distance_m, started_at) FILTER (WHERE distance_m >= 1000))[1] AS best_pace_id
        FROM run_activities WHERE user_id = $1`,
       [uid, tz]
     );
@@ -586,6 +589,8 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
         ytd: { distance_m: Number(t.ytd_m), runs: Number(t.ytd_runs) },
         all: { distance_m: Number(t.all_m), runs: Number(t.all_runs) },
         longest_m: num(t.longest_m),
+        longest_id: num(t.longest_id),
+        best_pace_id: num(t.best_pace_id),
         best_pace_s_per_km: t.best_pace_s_per_m == null ? null : Math.round(Number(t.best_pace_s_per_m) * 1000),
       },
     };
@@ -683,6 +688,8 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
       );
       const stats = await computeStats(id, tz, 12);
       delete stats.this_week.days;
+      delete stats.totals.longest_id;   // links to their runs are for the runner only
+      delete stats.totals.best_pace_id;
       res.json({
         runner: { id: runner.id, name: runner.name, visibility: runner.visibility },
         ...stats,
@@ -695,7 +702,9 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
 
   // Habits + private heatmap for route suggestions (running-profile.js).
   const profileReady = registerRunningProfile(app, { query, guard, validTz });
-  const allReady = Promise.all([ready, profileReady]);
+  // Best efforts per distance, year-to-date and all time (running-bests.js).
+  const bestsReady = ready.then(() => registerRunningBests(app, { query, guard, validTz }));
+  const allReady = Promise.all([ready, profileReady, bestsReady]);
   // Tests reset user ids between cases, so they reset the per-user write counters too.
   allReady.resetRateLimits = () => { limiterStore.resetAll(); profileReady.resetRateLimits(); };
   return allReady;
