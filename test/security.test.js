@@ -373,3 +373,21 @@ test('CORS only allows exact trusted origins (no lookalike Vercel projects)', as
   assert.equal(good.headers['access-control-allow-origin'], 'https://your-portfolio-g56q.vercel.app');
   assert.equal(good.headers['access-control-allow-credentials'], 'true');
 });
+
+test('login problems carry a code the app acts on; a wrong current password does not', async () => {
+  const id = await makeLoginUser('codes@test.dev', 'right-password-1');
+  const none = await request(app).get('/api/notifications');
+  assert.equal(none.status, 401);
+  assert.equal(none.body.code, 'not_authenticated');
+
+  const old = jwt.sign({ id, role: 'user', email: 'codes@test.dev' }, process.env.JWT_SECRET, { expiresIn: -10 });
+  const expired = await request(app).get('/api/notifications').set('Authorization', `Bearer ${old}`);
+  assert.equal(expired.status, 401);
+  assert.equal(expired.body.code, 'session_expired');
+
+  // still logged in, just a typo: the app must not log this member out
+  const typo = await request(app).patch(`/api/users/${id}/password`).set(auth(id, 'user'))
+    .send({ currentPassword: 'not-it-at-all', newPassword: 'another-password-2' });
+  assert.equal(typo.status, 401);
+  assert.equal(typo.body.code, undefined);
+});
