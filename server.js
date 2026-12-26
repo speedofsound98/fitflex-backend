@@ -23,6 +23,7 @@ const { registerRunning } = require('./running');
 const { registerStudioPublic, cleanPublicFields, SELECT_BY_ID: STUDIO_PUBLIC_BY_ID } = require('./studio-public');
 const { registerStudioProfile, cleanProfileFields, bookingLang } = require('./studio-profile');
 const { registerBlog } = require('./blog');
+const { registerRace } = require('./race');
 const { registerGarmin } = require('./garmin');
 const { BRAND, oneLine, calendarParts, outbox } = require('./email-kit');
 
@@ -3315,9 +3316,12 @@ const garminReady = Promise.all([
   registerGarmin(app, { query, withTransaction, requireAuth, FORBIDDEN, startCron: require.main === module }),
 ]);
 
+// ---- Home page race board — see race.js ----
+const raceReady = registerRace(app, { query, requireUser, secret: JWT_SECRET });
+
 // ---- Start ----
 // Exported for tests; only listen when run directly (`node server.js`).
-module.exports = { app, pool, schemaReady, runningReady, garminReady, studioReady, studioProfile, blogReady, esc, sendClassReminders, sendEventReminders };
+module.exports = { app, pool, schemaReady, runningReady, garminReady, raceReady, studioReady, studioProfile, blogReady, esc, sendClassReminders, sendEventReminders };
 if (require.main === module) app.listen(port, '0.0.0.0', () => {
   console.log(`FitFlex backend running on http://0.0.0.0:${port}`);
   console.log(resend
