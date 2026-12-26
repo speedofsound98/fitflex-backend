@@ -101,9 +101,9 @@ curl http://localhost:3000/api/ping
 | Method | Path | Notes |
 |--------|------|-------|
 | GET | `/api/ping` | Health check |
-| POST | `/api/signup/user` | `{name, email, password}` |
-| POST | `/api/signup/studio` | `{name, email, password, location?}` |
-| POST | `/api/login` | Rate limited 20/15min |
+| POST | `/api/signup/user` | `{name, email, password}`; optional `kinds`: up to 5 of `run, yoga, shiatsu, pilates, lift`, duplicates dropped, anything else 400. Response `user.kinds` |
+| POST | `/api/signup/studio` | `{name, email, password, location?}`; sending `kinds` is a 400 (members only) |
+| POST | `/api/login` | Rate limited 20/15min; a member's `user.kinds` is included (never for studios) |
 | POST | `/api/logout` | Clears cookie |
 | GET | `/api/classes` | All classes with studio info |
 | GET | `/api/sport-types` | Sport type list |
@@ -131,8 +131,9 @@ curl http://localhost:3000/api/ping
 | POST | `/api/book` | Checks credits + capacity, deducts credits |
 | DELETE | `/api/bookings/:id` | Cancel + refund credits |
 | GET | `/api/users/:id/bookings` | Booking history |
-| GET | `/api/users/:id/settings` | Private settings |
+| GET | `/api/users/:id/settings` | Private settings, incl. `kinds` |
 | PATCH | `/api/users/:id/settings` | Update name, bio, phone, public_fields |
+| PATCH | `/api/users/:id/kinds` | `{kinds: [...]}` → `{kinds}`. The member's own kinds of mover; `[]` clears. Owner only; private, never on public responses |
 | PATCH | `/api/users/:id/password` | Change password |
 | GET | `/api/users/:id/purchases` | Credit purchase history |
 | GET | `/api/users/:id/groups` | Groups the user belongs to |
@@ -217,7 +218,7 @@ curl http://localhost:3000/api/ping
 
 | Table | Key columns |
 |-------|-------------|
-| `users` | id, name, email, password, credits(5), bio, public_fields, phone, email_prefs, nutrition_goal (JSONB daily targets), nutrition_profile (JSONB, private — sex/age/weight/height/weekly load) |
+| `users` | id, name, email, password, credits(5), bio, public_fields, phone, email_prefs, nutrition_goal (JSONB daily targets), nutrition_profile (JSONB, private — sex/age/weight/height/weekly load), kinds (TEXT[], private — "What kind of mover are you?", `member-kinds.js`) |
 | `nutrition_entries` | id, user_id, entry_date, name, protein, carbs, fat, calories, mode(exact/estimate), created_at |
 | `nutrition_water` | user_id, entry_date, ml — one row per user per day (PK on both); `nutrition_goal.water` holds the ml target |
 | `studios` | id, name, email, password, location, city, neighbourhood, about, phone, website, instagram, verified, accepts_enquiries, offers_appointments, opening_hour(9), closing_hour(18), tagline, cover_color('blue'), cover_photo |
@@ -238,7 +239,7 @@ curl http://localhost:3000/api/ping
 | `direct_messages` | id, sender_type, sender_id, recipient_type, recipient_id, content, read, created_at |
 | `blog_posts` | id, title, slug(unique), content(HTML), excerpt, cover_image, tags[], author_type, author_id, author_name, status(draft/pending/published/rejected), created_at, published_at |
 
-> `blog_posts`, `nutrition_entries`, and `nutrition_water` self-create at server startup via `CREATE TABLE IF NOT EXISTS` in `server.js` (the `users.nutrition_goal` column is added by an `ALTER TABLE … IF NOT EXISTS` migration there too) — not in `schema/fitflex_schema.sql`.
+> `blog_posts`, `nutrition_entries`, and `nutrition_water` self-create at server startup via `CREATE TABLE IF NOT EXISTS` in `server.js` (the `users.nutrition_goal` and `users.kinds` columns are added by an `ALTER TABLE … IF NOT EXISTS` migration there too) — not in `schema/fitflex_schema.sql`.
 
 ---
 

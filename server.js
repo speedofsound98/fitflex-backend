@@ -25,6 +25,7 @@ const { registerStudioProfile, cleanProfileFields, bookingLang } = require('./st
 const { registerBlog } = require('./blog');
 const { registerRace } = require('./race');
 const { registerGarmin } = require('./garmin');
+const { parseKinds } = require('./member-kinds');
 const { BRAND, oneLine, calendarParts, outbox } = require('./email-kit');
 
 // Escape user-controlled text before putting it into email HTML. Without this,
@@ -245,6 +246,10 @@ const schemaReady = Promise.all([
     .catch(e => console.error('[migrate] credit_purchases unique index error:', e.message)),
   // Reminders are sent once: a class booking is marked when reminded, and each member's
   // group-event reminder is recorded (the hourly job used to send them twice).
+  // "What kind of mover are you?": the member's chosen kinds (member-kinds.js). Private.
+  // Here rather than fire-and-forget, because signup writes it.
+  query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS kinds TEXT[] NOT NULL DEFAULT '{}'`)
+    .catch(e => console.error('[migrate] users.kinds error:', e.message)),
   query('ALTER TABLE bookings ADD COLUMN IF NOT EXISTS reminder_sent_at TIMESTAMPTZ')
     .catch(e => console.error('[migrate] bookings.reminder_sent_at error:', e.message)),
   query(`CREATE TABLE IF NOT EXISTS event_reminders_sent (
@@ -648,18 +653,25 @@ app.post('/api/signup/user', signupLimiter, async (req, res) => {
   if (!name || !email || !password) return res.status(400).json({ error: 'name, email, and password are required' });
   if (!isValidEmail(email)) return res.status(400).json({ error: 'Please enter a valid email address' });
   if (!isValidPassword(password)) return res.status(400).json({ error: 'Password must be at least 8 characters' });
+  // Optional "What kind of mover are you?" answer; checked strictly (member-kinds.js).
+  let kinds = [];
+  if (req.body.kinds !== undefined) {
+    const parsed = parseKinds(req.body.kinds);
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+    kinds = parsed.kinds;
+  }
   try {
     const exists = await query('SELECT 1 FROM users WHERE name=$1 OR email=$2', [name, email]);
     if (exists.rows.length) return res.status(409).json({ error: 'Name or email already exists' });
     const hashed = await bcrypt.hash(password, 10);
     const inserted = await query(
-      'INSERT INTO users (name, email, password) VALUES ($1,$2,$3) RETURNING id',
-      [name, email, hashed]
+      'INSERT INTO users (name, email, password, kinds) VALUES ($1,$2,$3,$4) RETURNING id',
+      [name, email, hashed, kinds]
     );
     const id = inserted.rows[0].id;
     const token = signToken({ id, role: 'user', email });
     setAuthCookie(res, token);
-    res.status(201).json({ user: { id, name, email, role: 'user' }, token, message: 'User registered successfully' });
+    res.status(201).json({ user: { id, name, email, role: 'user', kinds }, token, message: 'User registered successfully' });
   } catch (err) {
     console.error('signup/user error:', err);
     res.status(500).json({ error: 'Server error' });
@@ -670,6 +682,8 @@ app.post('/api/signup/user', signupLimiter, async (req, res) => {
 app.post('/api/signup/studio', signupLimiter, async (req, res) => {
   const { name, email, password, location } = req.body || {};
   if (!name || !email || !password) return res.status(400).json({ error: 'name, email, and password are required' });
+  // Kinds of mover belong to members; a studio's kinds come from the services it lists.
+  if (req.body.kinds !== undefined) return res.status(400).json({ error: 'kinds are only for member accounts' });
   if (!isValidEmail(email)) return res.status(400).json({ error: 'Please enter a valid email address' });
   if (!isValidPassword(password)) return res.status(400).json({ error: 'Password must be at least 8 characters' });
   try {
@@ -705,14 +719,14 @@ app.post('/api/login', loginLimiter, async (req, res) => {
     // here locked out anyone whose password starts/ends with a space.
 
     // Try users
-    let r = await query('SELECT id, name, email, password FROM users WHERE lower(email)=$1', [email]);
+    let r = await query('SELECT id, name, email, password, kinds FROM users WHERE lower(email)=$1', [email]);
     if (r.rows.length) {
       const u = r.rows[0];
       const ok = await bcrypt.compare(password, u.password);
       if (!ok) return res.status(401).json({ error: 'Invalid credentials' });
       const token = signToken({ id: u.id, role: 'user', email: u.email });
       setAuthCookie(res, token);
-      return res.json({ user: { id: u.id, name: u.name, email: u.email, role: 'user' }, token });
+      return res.json({ user: { id: u.id, name: u.name, email: u.email, role: 'user', kinds: u.kinds || [] }, token });
     }
 
     // Try studios
@@ -779,7 +793,7 @@ app.get('/api/users/:userId/settings', requireAuth, async (req, res) => {
   if (!Number.isInteger(userId)) return res.status(400).json({ error: 'Invalid user id' });
   if (!ownsUser(req, userId)) return res.status(403).json(FORBIDDEN);
   try {
-    const r = await query('SELECT id, name, email, bio, public_fields, credits, phone, email_prefs FROM users WHERE id=$1', [userId]);
+    const r = await query('SELECT id, name, email, bio, public_fields, credits, phone, email_prefs, kinds FROM users WHERE id=$1', [userId]);
     if (!r.rows.length) return res.status(404).json({ error: 'User not found' });
     res.json({ user: r.rows[0] });
   } catch (e) {
@@ -809,6 +823,23 @@ app.patch('/api/users/:userId/settings', requireAuth, async (req, res) => {
     );
     if (!r.rows.length) return res.status(404).json({ error: 'User not found' });
     res.json({ user: r.rows[0] });
+  } catch (e) {
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// PATCH /api/users/:userId/kinds  {kinds: ['yoga', 'run']}  → {kinds}
+// The member changes or clears ([]) their kinds of mover. Only their own (ownsUser).
+app.patch('/api/users/:userId/kinds', requireAuth, async (req, res) => {
+  const userId = Number(req.params.userId);
+  if (!Number.isInteger(userId)) return res.status(400).json({ error: 'Invalid user id' });
+  if (!ownsUser(req, userId)) return res.status(403).json(FORBIDDEN);
+  const parsed = parseKinds(req.body?.kinds);
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+  try {
+    const r = await query('UPDATE users SET kinds=$1 WHERE id=$2 RETURNING kinds', [parsed.kinds, userId]);
+    if (!r.rows.length) return res.status(404).json({ error: 'User not found' });
+    res.json({ kinds: r.rows[0].kinds });
   } catch (e) {
     res.status(500).json({ error: 'Server error' });
   }
