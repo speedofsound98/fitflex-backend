@@ -330,14 +330,16 @@ function requireAuth(req, res, next) {
     auth && auth.startsWith('Bearer ') ? auth.slice(7) : null,
     req.cookies?.fitflex_token,
   ].filter(Boolean);
-  if (!candidates.length) return res.status(401).json({ error: 'Not authenticated' });
+  // `code` tells the app this is about the login itself (not, say, a wrong current password),
+  // so it can clear a stale session and send the member to log in again.
+  if (!candidates.length) return res.status(401).json({ error: 'Not authenticated', code: 'not_authenticated' });
   for (const token of candidates) {
     try {
       req.user = jwt.verify(token, JWT_SECRET);
       return next();
     } catch { /* try the next one */ }
   }
-  return res.status(401).json({ error: 'Session expired — please log in again' });
+  return res.status(401).json({ error: 'Session expired — please log in again', code: 'session_expired' });
 }
 
 // ---- Ownership helpers (authorization) ----
