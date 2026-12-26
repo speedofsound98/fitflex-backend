@@ -121,6 +121,7 @@ curl http://localhost:3000/api/ping
 | GET | `/api/events/:id` | Single event detail |
 | GET | `/api/groups/:id/posts` | Posts in a community |
 | GET | `/api/posts/:id/comments` | Comments on a post |
+| GET | `/api/race/board?course=track` | Home page race: top 10, best lap per member, first name + last initial only |
 | POST | `/auth/request-password-reset` | Rate limited 5/hr; works for users and studios |
 | POST | `/auth/reset-password` | `{token, newPassword}` |
 
@@ -166,6 +167,9 @@ curl http://localhost:3000/api/ping
 | POST | `/api/nutrition/water` | Adjust the day's water total by `{delta}` ml (±, clamped 0–20000); returns new total |
 | PATCH | `/api/nutrition/goal` | Update daily targets `{protein, carbs, fat, calories, water}` (merge-safe — partial updates keep other fields) |
 | PATCH | `/api/nutrition/profile` | Save the private body/training profile + computed goals `{profile, goal}`; preserves the water target |
+| POST | `/api/race/start` | Home page race: `{course}` → signed single-use start ticket (members only, 30/min) |
+| POST | `/api/race/finish` | `{token, time_ms, splits}` → posts the lap; refuses laps faster than the course allows or longer than the time since start |
+| GET | `/api/race/me?course=track` | Your best lap and rank |
 
 ### Studio (JWT required)
 | Method | Path | Notes |
