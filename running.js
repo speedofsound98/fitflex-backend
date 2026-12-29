@@ -13,6 +13,7 @@ const DEFAULT_PREFS = { unit: 'km', weekly_goal_km: null, visibility: 'private' 
 const { rateLimit, MemoryStore } = require('express-rate-limit');
 const { registerRunningProfile } = require('./running-profile');
 const { registerRunningBests } = require('./running-bests');
+const { registerTrainingPlan } = require('./training-plan');
 
 // Strict number parsing: real JSON numbers, or plain numeric strings (query params).
 // Number() alone would accept [5000], true, null and "" (→ 0); those are NaN here.
@@ -704,7 +705,9 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
   const profileReady = registerRunningProfile(app, { query, guard, validTz });
   // Best efforts per distance, year-to-date and all time (running-bests.js).
   const bestsReady = ready.then(() => registerRunningBests(app, { query, guard, validTz }));
-  const allReady = Promise.all([ready, profileReady, bestsReady]);
+  // Training plans, ticked by the member's runs (training-plan.js).
+  const plansReady = ready.then(() => registerTrainingPlan(app, { query, guard, writeLimiter, validTz }));
+  const allReady = Promise.all([ready, profileReady, bestsReady, plansReady]);
   // Tests reset user ids between cases, so they reset the per-user write counters too.
   allReady.resetRateLimits = () => { limiterStore.resetAll(); profileReady.resetRateLimits(); };
   return allReady;
