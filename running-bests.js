@@ -222,7 +222,8 @@ function registerRunningBests(app, { query, guard, validTz }) {
     }
   });
 
-  return ready;
+  // Other yearly numbers (running-wrapped.js) read the efforts too, and need them up to date.
+  return { ready, refresh: async (uid) => { await ready; await refresh(uid); } };
 }
 
 module.exports = { registerRunningBests, _test: { bestEfforts, wholeRunEfforts, DISTANCES } };

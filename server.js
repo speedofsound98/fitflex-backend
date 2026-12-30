@@ -3341,7 +3341,7 @@ app.post('/api/workout-plan/export', requireAuth, async (req, res) => {
 });
 
 // ---- Running (routes, runs, weekly mileage) — see running.js ----
-const runningReady = registerRunning(app, { query, requireAuth, FORBIDDEN });
+const runningReady = registerRunning(app, { query, withTransaction, notify: createNotification, requireAuth, FORBIDDEN });
 // ---- Garmin (Personal API now, business program later) + FIT/GPX import — see garmin/ ----
 // Routes register synchronously; ingest only runs on requests, after both migrations have settled.
 const garminReady = Promise.all([
