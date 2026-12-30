@@ -4,7 +4,7 @@
   "description": "the projects structure is as follows:",
   "main": "server.js",
   "scripts": {
-    "test": "node --test --test-concurrency=1 test/*.test.js",
+    "test": "node --test --test-force-exit --test-concurrency=1 test/*.test.js",
     "start": "node server.js",
     "lint": "eslint .",
     "prepare": "git config core.hooksPath .githooks || true"

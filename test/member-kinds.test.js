@@ -4,7 +4,7 @@
 // bad inputs are checked on the PATCH route and on parseKinds itself.
 
 const ADMIN_URL = process.env.TEST_PG_ADMIN_URL || 'postgresql://localhost:5432/postgres';
-const TEST_DB = 'fitflex_kinds_test';
+const TEST_DB = 'fitflex_test';   // the name in CI's TEST_DATABASE_URL: another one is recreated but never used
 process.env.DATABASE_URL = process.env.TEST_DATABASE_URL || `postgresql://localhost:5432/${TEST_DB}`;
 process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET = 'test-jwt-secret';
