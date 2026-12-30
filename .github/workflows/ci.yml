@@ -8,10 +8,12 @@ on:
 permissions:
   contents: read
 
+# Every job has a time limit: without one a hung job blocks a merge for up to 6 hours.
 jobs:
   test:
     name: Lint, test, audit
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     services:
       postgres:
         image: postgres:16
@@ -41,6 +43,7 @@ jobs:
   semgrep:
     name: Semgrep
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     container:
       image: semgrep/semgrep
     steps:
@@ -60,6 +63,7 @@ jobs:
   gitleaks:
     name: Secret scan
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
