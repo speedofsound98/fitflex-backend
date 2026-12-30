@@ -52,7 +52,7 @@ module.exports = [
   // and has 6 allow-listed SET builders (lines ~798, 989, 1104, 1700, 2076, 2400);
   // add it here once those carry disable comments.
   {
-    files: ['running.js', 'training-plan.js', 'garmin/**/*.js'],
+    files: ['running.js', 'training-plan.js', 'together.js', 'running-wrapped.js', 'garmin/**/*.js'],
     rules: { 'no-restricted-syntax': NO_SQL_INTERPOLATION },
   },
 ];

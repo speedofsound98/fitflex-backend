@@ -14,6 +14,8 @@ const { rateLimit, MemoryStore } = require('express-rate-limit');
 const { registerRunningProfile } = require('./running-profile');
 const { registerRunningBests } = require('./running-bests');
 const { registerTrainingPlan } = require('./training-plan');
+const { registerTogether } = require('./together');
+const { registerRunningWrapped } = require('./running-wrapped');
 
 // Strict number parsing: real JSON numbers, or plain numeric strings (query params).
 // Number() alone would accept [5000], true, null and "" (→ 0); those are NaN here.
@@ -117,7 +119,7 @@ function shapeRoute(r, { full = false } = {}) {
   };
 }
 
-function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
+function registerRunning(app, { query, withTransaction, notify, requireAuth, FORBIDDEN }) {
   // ---------- schema ----------
   const ready = query(`
     CREATE TABLE IF NOT EXISTS run_routes (
@@ -176,6 +178,15 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
     windowMs: 60 * 1000, limit: 60, keyGenerator: (req) => `run:${req.user.id}`,
     standardHeaders: true, legacyHeaders: false, validate: { keyGeneratorIpFallback: false },
     message: { error: 'Too many changes. Try again in a minute.' },
+  });
+
+  // Invitations reach someone else's screen, so they have a tighter limit of their own.
+  const inviteStore = new MemoryStore();
+  const inviteLimiter = rateLimit({
+    store: inviteStore,
+    windowMs: 60 * 60 * 1000, limit: 30, keyGenerator: (req) => `invite:${req.user.id}`,
+    standardHeaders: true, legacyHeaders: false, validate: { keyGeneratorIpFallback: false },
+    message: { error: 'Too many invitations. Try again in an hour.', code: 'limit' },
   });
 
   const idParam = (req) => {
@@ -704,12 +715,17 @@ function registerRunning(app, { query, requireAuth, FORBIDDEN }) {
   // Habits + private heatmap for route suggestions (running-profile.js).
   const profileReady = registerRunningProfile(app, { query, guard, validTz });
   // Best efforts per distance, year-to-date and all time (running-bests.js).
-  const bestsReady = ready.then(() => registerRunningBests(app, { query, guard, validTz }));
-  // Training plans, ticked by the member's runs (training-plan.js).
-  const plansReady = ready.then(() => registerTrainingPlan(app, { query, guard, writeLimiter, validTz }));
-  const allReady = Promise.all([ready, profileReady, bestsReady, plansReady]);
+  const bests = ready.then(() => registerRunningBests(app, { query, guard, validTz }));
+  const bestsReady = bests.then(b => b.ready);
+  // Training plans, ticked by the member's runs, alone or shared (training-plan.js).
+  const plansReady = ready.then(() => registerTrainingPlan(app, { query, notify, guard, writeLimiter, inviteLimiter, validTz }));
+  // Runs done together (together.js).
+  const togetherReady = ready.then(() => registerTogether(app, { query, withTransaction, notify, guard, writeLimiter, inviteLimiter, defaultTitle }));
+  // The year in numbers (running-wrapped.js).
+  registerRunningWrapped(app, { query, guard, validTz, refreshBests: async (uid) => (await bests).refresh(uid) });
+  const allReady = Promise.all([ready, profileReady, bestsReady, plansReady, togetherReady]);
   // Tests reset user ids between cases, so they reset the per-user write counters too.
-  allReady.resetRateLimits = () => { limiterStore.resetAll(); profileReady.resetRateLimits(); };
+  allReady.resetRateLimits = () => { limiterStore.resetAll(); inviteStore.resetAll(); profileReady.resetRateLimits(); };
   return allReady;
 }
 
